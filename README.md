@@ -1,4 +1,27 @@
-# Muse Launcher · Web（云端网页版）
+# Muse Launcher · Web（云端网页版 · 魔改自 Windows 版）
+
+<p align="center">
+  <img src="https://img.shields.io/badge/%E9%AD%94%E6%94%B9-Fork%20%26%20Modified-ff6b35" alt="Modified Fork">
+  <img src="https://img.shields.io/badge/%E5%BA%95%E5%BA%A7-seekstars306%2Fmuse--launcher--windows-6e7681" alt="Upstream">
+  <img src="https://img.shields.io/badge/ASP.NET%20Core-.NET%208-512BD4" alt=".NET 8">
+  <img src="https://img.shields.io/badge/%E9%83%A8%E7%BD%B2-Docker-2496ED" alt="Docker">
+  <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT">
+</p>
+
+> ## ⚠️ 魔改声明（Modified Fork）
+>
+> 本项目**不是上游作者的官方版本**，而是基于开源项目 **魔改** 而来的云端网页版，仅供个人使用与学习。
+>
+> | 项 | 说明 |
+> |---|---|
+> | **底座（上游）** | [seekstars306/muse-launcher-windows](https://github.com/seekstars306/muse-launcher-windows) — WPF + WebView2 版，其 `MuseLauncher.Core` 被本项目**整体复用** |
+> | **参考（未采用代码）** | [seekstars306/muse-launcher](https://github.com/seekstars306/muse-launcher) — Android 版，仅作架构对比 |
+> | **上游作者 / 版权** | seekstars306，MIT License，Copyright (c) 2026 |
+> | **魔改方 / 本仓库** | w1282155089 · https://github.com/w1282155089/muse-launcher-web |
+>
+> **魔改内容**：原生桌面外壳 → 云端 B/S 架构；新增服务端多账号会话隔离、全局/账号级 socks5 代理与节点池、宏库 / 节点预设 / 状态诊断 / 合并账号、proxyctl 节点源、**WebDAV 加密云同步**；**移除** WPF 与 WebView2 外壳、自动更新、插件等桌面端能力。
+>
+> **有问题请提到本仓库 Issues，不要去打扰上游作者**；上游代码的版权与著作权归原作者所有，本项目按 MIT 继续开源。
 
 把 [muse-launcher-windows](https://github.com/seekstars306/muse-launcher-windows) 改造成可部署在云端、浏览器访问的多账号启动器。
 
@@ -199,6 +222,17 @@ muse-launcher-web/
 
 ---
 
+## 来源与致谢
+
+- 上游底座：[seekstars306/muse-launcher-windows](https://github.com/seekstars306/muse-launcher-windows)（`src/MuseLauncher.Core/` 全部代码来自该仓库，未作或仅作必要改动）
+- 上游参考：[seekstars306/muse-launcher](https://github.com/seekstars306/muse-launcher)（Android 版）
+- 本项目**魔改**部分：`src/MuseLauncher.Web/`（服务端反向代理、多账号会话、代理节点池、宏库/预设/诊断/合并、WebDAV 同步）、`wwwroot/` 前端、`Dockerfile` / `docker-compose.yml`
+
 ## License
 
-沿用原项目 MIT License。
+沿用上游 **MIT License**（见 [LICENSE](LICENSE)）：
+
+- Copyright (c) 2026 **seekstars306**（原始项目）
+- 本仓库的魔改与新增部分同样以 MIT 发布
+
+MIT 允许修改、商用与再分发，但**必须保留原始版权声明与许可声明**。本项目已在 `LICENSE` 中保留上游版权行，请勿移除。

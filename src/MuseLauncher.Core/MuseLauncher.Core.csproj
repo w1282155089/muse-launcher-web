@@ -6,6 +6,10 @@
     <Nullable>enable</Nullable>
     <LangVersion>12</LangVersion>
     <RootNamespace>MuseLauncher.Core</RootNamespace>
+    <!-- 本类库来自上游 seekstars306/muse-launcher-windows（MIT），此处为魔改版内的复用副本 -->
+    <Description>MuseLauncher.Core — 来自上游 seekstars306/muse-launcher-windows（MIT License），随本魔改版一并分发</Description>
+    <Copyright>Copyright (c) 2026 seekstars306</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
   </PropertyGroup>
 
   <ItemGroup>

@@ -1,3 +1,12 @@
+// ============================================================================
+//  Muse Launcher · Web —— 云端网页版（魔改版）
+//
+//  本文件为「魔改」新增部分，不属于上游原始代码：
+//    Upstream : https://github.com/seekstars306/muse-launcher-windows  (MIT)
+//    Fork     : https://github.com/w1282155089/muse-launcher-web
+//  上游 MuseLauncher.Core 按 MIT 复用，版权归原作者 seekstars306 所有。
+// ============================================================================
+
 using System.Net;
 using System.Text;
 using System.Text.Json;
