@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Muse Launcher · Web</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="app">
+  <!-- 侧栏头像条 -->
+  <aside id="rail" class="rail">
+    <button id="menuBtn" class="rail-btn menu-btn" title="菜单" aria-label="菜单">
+      <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+      <span id="menuDot" class="menu-dot"></span>
+    </button>
+    <div id="railAvatars" class="rail-avatars"></div>
+    <button id="railAdd" class="rail-btn rail-add" title="添加账号" aria-label="添加账号">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+  </aside>
+
+  <!-- 主内容区：每个账号一个 iframe，隔离 Cookie 由后端路径保证 -->
+  <main id="stage" class="stage">
+    <div id="emptyState" class="empty-state hidden">
+      <div class="empty-logo">m</div>
+      <h2 data-i18n="empty_title">还没有 Muse 账号</h2>
+      <p data-i18n="empty_sub">每个账号都是一个完全隔离的无痕环境</p>
+      <button id="emptyAdd" class="btn-primary" data-i18n="empty_add">添加第一个 Muse 账号</button>
+    </div>
+    <div id="frames" class="frames"></div>
+    <div id="topbar" class="topbar hidden">
+      <button id="backBtn" class="top-btn" data-i18n="back_muse">← 返回 Muse</button>
+      <button id="forwardBtn" class="top-btn">前进</button>
+      <button id="openExternalBtn" class="top-btn" data-i18n="open_browser">在浏览器打开</button>
+    </div>
+  </main>
+
+  <!-- 抽屉 -->
+  <div id="drawerScrim" class="scrim hidden"></div>
+  <section id="drawer" class="drawer hidden">
+    <header class="drawer-head">
+      <h2 data-i18n="drawer_title">Muse 账号</h2>
+      <button id="drawerClose" class="icon-btn" aria-label="关闭">
+        <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+      </button>
+    </header>
+    <div class="drawer-sub" id="accountsCount"></div>
+    <!-- 工具区（截图：全局代理 / 宏库） -->
+    <div class="tools">
+      <div class="tools-title" data-i18n="tools">工具</div>
+      <button id="toolGlobalProxy" class="tool-row">
+        <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="17" r="2"/></svg></span>
+        <span class="tool-text"><b data-i18n="global_proxy">全局代理</b><small id="gproxySummary" data-i18n="gproxy_summary">已关闭 · 各账号用自己的代理 · 点按管理</small></span>
+        <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+      </button>
+      <button id="toolMacros" class="tool-row">
+        <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h8M8 17h5"/></svg></span>
+        <span class="tool-text"><b data-i18n="macros">宏库</b><small data-i18n="macros_summary">提示词模板一键插入</small></span>
+        <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+      </button>
+      <button id="toolWebdav" class="tool-row">
+        <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M6 17a4 4 0 01.9-7.9A6 6 0 0118 11a3 3 0 011 6H6z"/><path d="M12 12v6M9 15l3 3 3-3"/></svg></span>
+        <span class="tool-text"><b data-i18n="webdav_sync">云同步</b><small id="webdavSummary" data-i18n="webdav_summary">未配置 · 点按设置 WebDAV</small></span>
+        <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+      </button>
+    </div>
+    <div class="search-wrap">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      <input id="searchInput" type="search" data-i18n-ph="search_ph" placeholder="搜索名称或标签">
+    </div>
+    <div id="accountList" class="account-list"></div>
+    <div class="drawer-add-row">
+      <button id="drawerAdd" class="add-card">
+        <span class="add-plus">+</span>
+        <span><b data-i18n="add_account">添加 Muse 账号</b><small data-i18n="add_account_sub">新开一个独立无痕的 muse.ai 页面</small></span>
+      </button>
+      <button id="mergeBtn" class="merge-btn" data-i18n="merge_accounts">合并账号</button>
+    </div>
+    <div class="drawer-footnote" data-i18n="drawer_footnote">每个账号使用完全隔离的存储环境，登录后状态持久保留，账号之间互不串数据。</div>
+    <button id="globalSettingsBtn" class="settings-entry">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>
+      <span data-i18n="global_settings">全局设置</span>
+    </button>
+  </section>
+
+  <!-- 账号配置弹窗 -->
+  <div id="configModal" class="modal hidden">
+    <div class="modal-card">
+      <header class="modal-head">
+        <button id="configBack" class="icon-btn" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+        <h2 data-i18n="account_config">账号配置</h2>
+      </header>
+      <div class="modal-body">
+        <div class="field">
+          <label data-i18n="avatar">头像</label>
+          <div class="avatar-row">
+            <div id="configAvatarPreview" class="avatar-preview">m</div>
+            <input id="cfgAvatar" maxlength="2" class="input" placeholder="m">
+            <label class="file-btn" data-i18n="upload_image">上传图片</label>
+            <input id="cfgAvatarFile" type="file" accept="image/*" hidden>
+            <button id="cfgRemoveImage" class="mini-btn hidden" data-i18n="remove">移除</button>
+          </div>
+          <small data-i18n="avatar_hint">1-2 个字符或 Emoji，可上传图片</small>
+        </div>
+        <div class="field">
+          <label data-i18n="name">名称</label>
+          <input id="cfgName" class="input" placeholder="Muse 1">
+        </div>
+        <div class="field">
+          <label data-i18n="proxy">代理</label>
+          <div class="proxy-actions">
+            <button id="cfgDetect" class="mini-btn" data-i18n="detect">探测</button>
+            <button id="cfgTest" class="mini-btn primary" data-i18n="test">测活</button>
+          </div>
+          <input id="cfgProxy" class="input" placeholder="127.0.0.1:7890 或 socks5://127.0.0.1:1080">
+          <small data-i18n="proxy_hint">留空则继承全局代理（若也未设置则跟随系统网络），支持 http / https / socks5</small>
+          <div class="proxy-chips">
+            <button id="cfgUseGlobal" class="mini-btn" data-i18n="use_global">全局代理</button>
+            <button id="cfgCopyProxy" class="mini-btn" data-i18n="copy">复制</button>
+            <button id="cfgQrProxy" class="mini-btn" data-i18n="qrcode">二维码</button>
+            <button id="cfgScanProxy" class="mini-btn" data-i18n="scan_import">扫码导入</button>
+          </div>
+          <div id="proxyResult" class="proxy-result"></div>
+        </div>
+        <!-- 节点预设（截图：节点预设 0个节点） -->
+        <div class="field cfg-section">
+          <label><span data-i18n="node_presets">节点预设</span> <span id="presetCount" class="muted-inline">0</span></label>
+          <small data-i18n="node_presets_hint">把常用节点存为账号预设，点“使用”即可一键填入本账号，一次一个，不干扰全局</small>
+          <div id="presetList" class="preset-list"></div>
+          <div class="proxy-chips">
+            <button id="presetAddCurrent" class="mini-btn" data-i18n="add_current">+ 添加当前</button>
+          </div>
+          <div class="setting-row compact">
+            <div><b data-i18n="preset_autosync">节点预设上的自动同步</b><small data-i18n="preset_autosync_hint">当预设在页面上被自动切换到别的节点时同步选中项（默认关闭）</small></div>
+            <button id="presetAutoSync" class="toggle"></button>
+          </div>
+          <div class="setting-row compact">
+            <div><b data-i18n="heartbeat">跟随心跳（5秒探测）</b><small data-i18n="heartbeat_hint">节点被自动切换时同步当前选择项（建议开启，便于页面自动换IP）</small></div>
+            <button id="presetHeartbeat" class="toggle"></button>
+          </div>
+        </div>
+        <!-- 状态与诊断（截图：状态与诊断） -->
+        <div class="field cfg-section">
+          <label><span data-i18n="diagnostics">状态与诊断</span> <span class="muted-inline" data-i18n="node_health">节点健康</span></label>
+          <small data-i18n="diagnostics_hint">5分钟窗口统计节点健康；上报失败后自动标记失活</small>
+          <div id="diagInfo" class="diag-info"></div>
+          <div class="proxy-chips">
+            <button id="diagRefresh" class="mini-btn primary" data-i18n="refresh">刷新状态</button>
+            <button id="diagClear" class="mini-btn" data-i18n="clear_log">清空日志</button>
+          </div>
+          <div id="diagLog" class="diag-log"></div>
+        </div>
+        <div class="field">
+          <label data-i18n="tags">标签</label>
+          <input id="cfgTags" class="input" placeholder="电商, 主力, 测试">
+          <small data-i18n="tags_hint">用逗号分隔，用于搜索过滤</small>
+        </div>
+      </div>
+      <footer class="modal-foot">
+        <button id="cfgDelete" class="btn-danger" data-i18n="delete">删除账号</button>
+        <button id="cfgSave" class="btn-primary" data-i18n="save">保存</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 全局代理管理弹窗（截图：全局代理管理） -->
+  <div id="gproxyModal" class="modal hidden">
+    <div class="modal-card">
+      <header class="modal-head">
+        <button id="gproxyBack" class="icon-btn" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+        <h2 data-i18n="global_proxy_manage">全局代理管理</h2>
+      </header>
+      <div class="modal-body">
+        <small class="hint-block" data-i18n="gproxy_manage_hint">节点点按按钮使用 / 编辑 / 测活 / 删除</small>
+        <div class="setting-row">
+          <div><b data-i18n="gproxy_switch">全局代理开关</b><small id="gproxySwitchState" data-i18n="gproxy_switch_off">已关闭</small></div>
+          <button id="gproxySwitch" class="toggle"></button>
+        </div>
+        <div id="gproxyNodes" class="node-list"></div>
+        <button id="gproxyAdd" class="wide-btn" data-i18n="gproxy_add">+ 添加全局节点（粘贴代理行）</button>
+        <button id="gproxyImportPreset" class="wide-btn ghost" data-i18n="gproxy_import_preset">从当前账号预设导入</button>
+        <div class="setting-divider"></div>
+        <div class="field">
+          <label data-i18n="proxyctl_source">proxyctl 节点源</label>
+          <small data-i18n="proxyctl_hint">填入 proxyctl 面板地址与密码，一键拉取其节点（可选）</small>
+          <input id="proxyctlUrl" class="input" placeholder="http://127.0.0.1:53129">
+          <input id="proxyctlPass" type="password" class="input" placeholder="面板密码">
+          <div class="proxy-chips">
+            <button id="proxyctlSave" class="mini-btn" data-i18n="save_source">保存来源</button>
+            <button id="proxyctlPull" class="mini-btn primary" data-i18n="pull_nodes">拉取节点</button>
+          </div>
+          <div id="proxyctlResult" class="proxy-result"></div>
+        </div>
+      </div>
+      <footer class="modal-foot">
+        <button id="gproxyDone" class="btn-primary" data-i18n="done">完成</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 宏库弹窗 -->
+  <div id="macroModal" class="modal hidden">
+    <div class="modal-card">
+      <header class="modal-head">
+        <button id="macroBack" class="icon-btn" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+        <h2 data-i18n="macros">宏库</h2>
+      </header>
+      <div class="modal-body">
+        <small class="hint-block" data-i18n="macros_hint">点击模板复制到剪贴板，可在 Muse 输入框粘贴</small>
+        <div id="macroList" class="macro-list"></div>
+        <div class="macro-add">
+          <input id="macroTitle" class="input" placeholder="标题">
+          <input id="macroContent" class="input" placeholder="提示词内容">
+          <button id="macroAdd" class="mini-btn primary" data-i18n="add">添加</button>
+        </div>
+      </div>
+      <footer class="modal-foot">
+        <button id="macroDone" class="btn-primary" data-i18n="done">完成</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- WebDAV 云同步弹窗 -->
+  <div id="webdavModal" class="modal hidden">
+    <div class="modal-card">
+      <header class="modal-head">
+        <button id="webdavBack" class="icon-btn" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+        <h2 data-i18n="webdav_sync">云同步</h2>
+      </header>
+      <div class="modal-body">
+        <small class="hint-block" data-i18n="webdav_hint">把账号、登录态、头像与代理加密后存到 WebDAV 网盘；其他设备填相同地址与同步密码即可拉取。数据全程加密，密码不会上传。</small>
+        <div class="field">
+          <label data-i18n="webdav_url">WebDAV 地址</label>
+          <input id="webdavUrl" class="input" placeholder="https://dav.example.com/muse/sync.json">
+          <small data-i18n="webdav_url_hint">指向一个可读写的文件路径（完整 URL），例如坚果云 / Nextcloud / 自建 WebDAV</small>
+        </div>
+        <div class="field">
+          <label data-i18n="webdav_account">账号 / 密码</label>
+          <input id="webdavUser" class="input" placeholder="用户名">
+          <input id="webdavPass" type="password" class="input" placeholder="密码 / 应用密码">
+        </div>
+        <div class="field">
+          <label data-i18n="webdav_syncpass">同步密码（加密用）</label>
+          <input id="webdavSyncPass" type="password" class="input" placeholder="至少 8 位，所有设备必须一致">
+          <small data-i18n="webdav_syncpass_hint">用于本地加密快照，绝不上传。遗忘后无法恢复云端数据。</small>
+        </div>
+        <div class="setting-row">
+          <div><b data-i18n="webdav_autosync">自动同步</b><small data-i18n="webdav_autosync_hint">账号或登录态变化后每 30 秒自动上传</small></div>
+          <button id="webdavAutoSync" class="toggle"></button>
+        </div>
+        <div id="webdavConfigResult" class="proxy-result"></div>
+        <div class="proxy-chips webdav-actions">
+          <button id="webdavSave" class="mini-btn" data-i18n="webdav_save">保存配置</button>
+          <button id="webdavTest" class="mini-btn" data-i18n="webdav_test">测试连接</button>
+          <button id="webdavPush" class="mini-btn primary" data-i18n="webdav_push">上传到云盘</button>
+          <button id="webdavPull" class="mini-btn" data-i18n="webdav_pull">从云盘同步</button>
+        </div>
+        <div id="webdavStatus" class="diag-info"></div>
+      </div>
+      <footer class="modal-foot">
+        <button id="webdavDone" class="btn-primary" data-i18n="done">完成</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 合并账号弹窗 -->
+  <div id="mergeModal" class="modal hidden">
+    <div class="modal-card">
+      <header class="modal-head">
+        <button id="mergeBack" class="icon-btn" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+        <h2 data-i18n="merge_accounts">合并账号</h2>
+      </header>
+      <div class="modal-body">
+        <small class="hint-block" data-i18n="merge_hint">勾选账号后并排显示，可在同一屏对比多个会话（各自仍独立隔离）</small>
+        <div id="mergeList" class="merge-list"></div>
+      </div>
+      <footer class="modal-foot">
+        <button id="mergeDone" class="btn-primary" data-i18n="done">完成</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 二维码 / 扫码导入弹窗 -->
+  <div id="qrModal" class="modal hidden">
+    <div class="modal-card narrow">
+      <header class="modal-head">
+        <button id="qrBack" class="icon-btn" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+        <h2 id="qrTitle" data-i18n="qrcode">二维码</h2>
+      </header>
+      <div class="modal-body qr-body">
+        <div id="qrImage" class="qr-image"></div>
+        <div id="qrScanWrap" class="qr-scan hidden">
+          <input id="qrScanInput" class="input" placeholder="粘贴代理地址 / socks5://...">
+          <button id="qrScanConfirm" class="mini-btn primary" data-i18n="import">导入</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全局设置弹窗 -->
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-card wide">
+      <header class="modal-head">
+        <button id="settingsBack" class="icon-btn" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+        <h2 data-i18n="global_settings">全局设置</h2>
+      </header>
+      <div class="modal-body">
+        <div class="setting-row">
+          <div><b data-i18n="theme">外观主题</b><small data-i18n="theme_hint">日夜模式，实时同步到网页</small></div>
+          <button id="setTheme" class="toggle"></button>
+        </div>
+        <div class="setting-row">
+          <div><b data-i18n="language">界面语言</b><small>Language</small></div>
+          <select id="setLanguage" class="select">
+            <option value="system" data-i18n="lang_system">跟随系统</option>
+            <option value="zh">简体中文</option>
+            <option value="en">English</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <div><b data-i18n="autoapprove">自动审批助手</b><small data-i18n="autoapprove_hint">L0 关闭 / L1 前台 / L2 多账号 / L3 全后台</small></div>
+          <select id="setAutoApprove" class="select">
+            <option value="0">L0 · Off</option>
+            <option value="1">L1 · Foreground</option>
+            <option value="2">L2 · Multi-account</option>
+            <option value="3">L3 · Full background</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <div><b data-i18n="taskboard">主任务面板</b><small data-i18n="taskboard_hint">跨账号汇总进行中 / 待审核任务</small></div>
+          <button id="setTaskBoard" class="toggle"></button>
+        </div>
+        <div class="setting-row">
+          <div><b data-i18n="sharedspace">本地共享区</b><small data-i18n="sharedspace_hint">跨账号共享工作区</small></div>
+          <button id="setSharedSpace" class="toggle"></button>
+        </div>
+        <div class="setting-divider"></div>
+        <div class="setting-row">
+          <div><b data-i18n="cred_export">加密凭证导出</b><small data-i18n="cred_export_hint">导出全部账号（含 Cookie 与代理），密码至少 8 位</small></div>
+          <div class="cred-actions">
+            <input id="credPassword" type="password" class="input small" placeholder="密码">
+            <button id="credExport" class="mini-btn" data-i18n="export">导出</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div><b data-i18n="cred_import">加密凭证导入</b><small data-i18n="cred_import_hint">追加账号，不覆盖现有数据</small></div>
+          <div class="cred-actions">
+            <input id="credFile" type="file" accept=".musecred" hidden>
+            <button id="credImport" class="mini-btn" data-i18n="import">导入</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div><b data-i18n="plugins">插件系统</b><small data-i18n="plugins_hint">自定义插件清单地址</small></div>
+          <input id="setPluginUrl" class="input small" placeholder="https://.../plugins.json">
+        </div>
+        <div class="setting-divider"></div>
+        <div class="setting-row setting-col">
+          <div><b data-i18n="global_proxy">全局代理</b><small data-i18n="global_proxy_hint">所有未单独配置代理的账号默认继承此代理，支持 http / https / socks5（含账号密码）</small></div>
+          <div class="proxy-actions">
+            <button id="gproxyTest" class="mini-btn primary" data-i18n="test">测活</button>
+          </div>
+          <input id="setGlobalProxy" class="input" placeholder="socks5://user:pass@host:1080">
+          <div id="gproxyResult" class="proxy-result"></div>
+        </div>
+      </div>
+      <footer class="modal-foot">
+        <button id="settingsClose" class="btn-primary" data-i18n="done">完成</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 任务面板 -->
+  <div id="taskPanel" class="task-panel hidden">
+    <header><h3 data-i18n="tasks">主任务面板</h3><button id="taskClose" class="icon-btn">×</button></header>
+    <div id="taskList" class="task-list"></div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+</div>
+<script src="/qrcode.min.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

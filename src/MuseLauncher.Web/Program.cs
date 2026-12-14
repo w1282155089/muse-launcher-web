@@ -1,0 +1,915 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using MuseLauncher.Core;
+using MuseLauncher.Web.Services;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// 以程序集所在目录为内容根，确保从任意工作目录启动时都能定位 wwwroot 与 data
+builder.WebHost.UseContentRoot(AppContext.BaseDirectory);
+builder.WebHost.UseUrls(
+    builder.Configuration["ASPNETCORE_URLS"] ?? "http://0.0.0.0:8080");
+
+builder.Services.ConfigureHttpJsonOptions(o =>
+{
+    o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+    o.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
+    o.SerializerOptions.Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping;
+});
+builder.Services.AddSingleton<AppState>();
+builder.Services.AddSingleton<WebDavSyncService>();
+builder.Services.AddHostedService<WebDavAutoSyncWorker>();
+
+// 任务面板为内存态聚合视图（与原生版一致：运行时汇总，重启后由各账号重新上报）
+var taskBoard = new TaskBoardStore();
+
+var app = builder.Build();
+var state = app.Services.GetRequiredService<AppState>();
+var webdav = app.Services.GetRequiredService<WebDavSyncService>();
+
+app.UseDefaultFiles();
+app.UseStaticFiles();
+
+static object Ok(bool ok = true, string? msg = null) => new { ok, msg };
+
+// ==================== 账号 API ====================
+
+app.MapGet("/api/accounts", () =>
+{
+    var notice = state.TakeStoreNotice();
+    var view = state.Accounts.All().Select(ToAccountView).ToList();
+    return Results.Json(new
+    {
+        accounts = view,
+        currentId = state.Accounts.GetCurrentId(),
+        notice
+    });
+});
+
+// 账号 -> 前端视图（含头像 base64 与登录态）
+object ToAccountView(Account a)
+{
+    string? b64 = null;
+    var avatarPath = state.AvatarPath(a.Id);
+    if (File.Exists(avatarPath))
+    {
+        try { b64 = Convert.ToBase64String(File.ReadAllBytes(avatarPath)); } catch { }
+    }
+    var hasImage = b64 is not null;
+    // 从落盘 Cookie 快速判断登录态，避免为每个账号初始化会话/代理桥
+    var cf = Path.Combine(state.DataRoot, "profiles", "acct_" + a.Id, "cookies.txt");
+    bool logged;
+    try { logged = File.Exists(cf) && File.ReadLines(cf).Any(l => l.StartsWith(CookieProbe.AuthCookieName + "\t")); }
+    catch { logged = false; }
+    return new
+    {
+        id = a.Id, name = a.Name, avatar = a.Avatar, proxy = a.Proxy, forceProxy = a.ForceProxy,
+        tags = a.Tags, hasImage, avatarImage = b64, logged
+    };
+}
+
+app.MapPost("/api/accounts", () =>
+{
+    var a = state.Accounts.AddDefault();
+    return Results.Json(a, statusCode: 201);
+});
+
+app.MapPost("/api/accounts/{id:long}/rename", (long id, RenameReq req) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Name)) return (IResult)Results.BadRequest(Ok(false, "名称不能为空"));
+    state.Accounts.Rename(id, req.Name.Trim());
+    return Results.Json(Ok());
+});
+
+app.MapPost("/api/accounts/{id:long}/config", async (long id, ConfigReq req, HttpContext ctx) =>
+{
+    var a = state.Accounts.FindById(id);
+    if (a is null) return (IResult)Results.NotFound(Ok(false, "账号不存在"));
+    a.Name = string.IsNullOrWhiteSpace(req.Name) ? a.Name : req.Name.Trim();
+    a.Avatar = string.IsNullOrEmpty(req.Avatar) ? a.Avatar : req.Avatar;
+    a.Proxy = req.Proxy ?? "";
+    a.ForceProxy = req.ForceProxy;
+    a.Tags = req.Tags ?? new List<string>();
+    state.Accounts.Update(a);
+
+    // 头像图片
+    if (!string.IsNullOrEmpty(req.AvatarImageBase64))
+    {
+        try
+        {
+            var bytes = Convert.FromBase64String(req.AvatarImageBase64);
+            await File.WriteAllBytesAsync(state.AvatarPath(id), bytes);
+        }
+        catch { }
+    }
+    if (req.RemoveAvatarImage)
+    {
+        try { File.Delete(state.AvatarPath(id)); } catch { }
+    }
+
+    await state.InvalidateSessionAsync(id); // 代理变更重建会话
+    return Results.Json(Ok());
+});
+
+app.MapPost("/api/accounts/{id:long}/move", (long id, MoveReq req) =>
+{
+    state.Accounts.Move(id, req.TargetId, req.After);
+    return Results.Json(Ok());
+});
+
+app.MapPost("/api/accounts/{id:long}/current", (long id) =>
+{
+    state.Accounts.SetCurrent(id);
+    return Results.Json(Ok());
+});
+
+app.MapDelete("/api/accounts/{id:long}", async (long id) =>
+{
+    state.Accounts.Remove(id);
+    await state.InvalidateSessionAsync(id);
+    state.PurgeAccountData(id);
+    return Results.Json(Ok());
+});
+
+app.MapGet("/api/avatars/{id:long}", (long id) =>
+{
+    var path = state.AvatarPath(id);
+    if (!File.Exists(path)) return (IResult)Results.NotFound();
+    return Results.File(path, "image/png");
+});
+
+// ==================== 登录态 / 主题 ====================
+
+app.MapGet("/api/auth/{id:long}", async (long id) =>
+{
+    var s = await state.GetSessionAsync(id);
+    var names = s.CookieNames();
+    return Results.Json(new { logged = CookieProbe.IsLogged(names), cookieCount = names.Count });
+});
+
+app.MapPost("/api/session/{id:long}/theme", async (long id, ThemeReq req) =>
+{
+    var s = await state.GetSessionAsync(id);
+    var script = ThemeHelper.BuildDomThemeSyncScript(req.Dark);
+    var value = ThemeHelper.BuildUpdatedThemeCookieValue(s.GetThemeCookieValue(), req.Dark);
+    s.PersistCookies();
+    return Results.Json(new { script, cookieValue = value });
+});
+
+app.MapPost("/api/session/{id:long}/autoapprove", (long id, LevelReq req) =>
+{
+    var level = AutoApproveHelper.ClampLevel(req.Level);
+    state.SetAutoApproveLevel(level);
+    var script = AutoApproveHelper.BuildSyncScript(level);
+    return Results.Json(new { script, level });
+});
+
+// ==================== 代理测活 ====================
+
+app.MapPost("/api/proxy-test", async (ProxyTestReq req) =>
+{
+    var r = await RunProxyTestAsync(req.Address);
+    return Results.Json((object)new
+    {
+        ok = r.Ok, ms = r.Ms, error = r.Error, protocol = r.Protocol,
+        ip = r.Ip, museReachable = r.MuseReachable, note = r.Note,
+    });
+});
+
+// 代理测活核心：通用端点取出口 IP + 单独探测 muse.ai，供多个端点复用
+static async Task<ProxyTestResult> RunProxyTestAsync(string? address)
+{
+    if (string.IsNullOrWhiteSpace(address))
+        return new ProxyTestResult(false, Error: "代理地址为空（留空即跟随系统网络）");
+    if (!ProxyConfiguration.TryParse(address, out var cfg, out var err))
+        return new ProxyTestResult(false, Error: err ?? "代理地址格式错误");
+    try
+    {
+        await using var bridge = await LoopbackProxyBridge.StartAsync(cfg!);
+        var wp = new WebProxy(bridge.Address);
+        wp.Credentials = new NetworkCredential(bridge.Username, bridge.Password);
+        using var handler = new HttpClientHandler { Proxy = wp, UseProxy = true };
+        using var hc = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+        var protocol = cfg!.Protocol.ToString().ToLowerInvariant();
+
+        string? ip = null;
+        long ms;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var ipResp = await hc.GetAsync("https://api.ipify.org?format=text", HttpCompletionOption.ResponseContentRead);
+            sw.Stop();
+            ip = (await ipResp.Content.ReadAsStringAsync()).Trim();
+            ms = sw.ElapsedMilliseconds;
+        }
+        catch
+        {
+            sw.Restart();
+            var g = await hc.GetAsync("https://www.google.com/generate_204", HttpCompletionOption.ResponseHeadersRead);
+            sw.Stop();
+            ms = sw.ElapsedMilliseconds;
+            if (!g.IsSuccessStatusCode && (int)g.StatusCode != 204)
+                return new ProxyTestResult(false, Ms: ms, Protocol: protocol, Error: $"代理链路异常 (HTTP {(int)g.StatusCode})");
+            bool mr0 = await ProbeMuseAsync(hc);
+            return new ProxyTestResult(true, Ms: ms, Protocol: protocol, MuseReachable: mr0, Note: "出口 IP 端点未响应");
+        }
+        bool museReachable = await ProbeMuseAsync(hc);
+        return new ProxyTestResult(true, Ms: ms, Protocol: protocol, Ip: ip, MuseReachable: museReachable);
+    }
+    catch (Exception ex)
+    {
+        return new ProxyTestResult(false, Error: ex.Message);
+    }
+}
+
+static async Task<bool> ProbeMuseAsync(HttpClient hc)
+{
+    try
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using var resp = await hc.GetAsync("https://muse.ai/", HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        return resp.IsSuccessStatusCode || (int)resp.StatusCode is >= 300 and < 500;
+    }
+    catch { return false; }
+}
+
+static string MaskAddress(string address)
+{
+    if (string.IsNullOrWhiteSpace(address)) return address;
+    var at = address.IndexOf('@');
+    if (at <= 0) return address;
+    var schemeEnd = address.IndexOf("://", StringComparison.Ordinal);
+    var scheme = schemeEnd >= 0 ? address[..(schemeEnd + 3)] : "";
+    return scheme + "***@" + address[(at + 1)..];
+}
+
+// ==================== 凭证导入导出 ====================
+
+app.MapPost("/api/credentials/export", (ExportReq req) =>
+{
+    var password = req.Password ?? "";
+    if (password.Length < 8) return (IResult)Results.BadRequest(Ok(false, "密码至少 8 个字符"));
+    var bundle = new CredentialBundle();
+    foreach (var a in state.Accounts.All())
+    {
+        var ca = new CredentialAccount
+        {
+            Name = a.Name, Avatar = a.Avatar, Proxy = a.Proxy ?? "", ForceProxy = a.ForceProxy,
+            Tags = a.Tags,
+        };
+        var p = state.AvatarPath(a.Id);
+        if (File.Exists(p)) ca.AvatarImage = File.ReadAllBytes(p);
+        // Cookies
+        var cf = Path.Combine(state.DataRoot, "profiles", "acct_" + a.Id, "cookies.txt");
+        if (File.Exists(cf))
+        {
+            var list = new List<CredentialCookie>();
+            foreach (var line in File.ReadAllLines(cf))
+            {
+                var parts = line.Split('\t');
+                if (parts.Length < 2) continue;
+                list.Add(new CredentialCookie
+                {
+                    Name = parts[0], Value = parts[1],
+                    Domain = parts.Length > 2 ? parts[2] : ".muse.ai",
+                    Path = parts.Length > 3 ? parts[3] : "/",
+                });
+            }
+            ca.Cookies = list;
+            ca.CookiesCaptured = list.Count > 0;
+        }
+        bundle.Accounts.Add(ca);
+    }
+    var bytes = CredentialArchive.Encrypt(bundle, password);
+    return Results.File(bytes, "application/octet-stream", "muse-credentials.musecred");
+});
+
+app.MapPost("/api/credentials/import", async (HttpRequest request) =>
+{
+    var form = await request.ReadFormAsync();
+    var password = form["password"].ToString();
+    var file = form.Files.GetFile("file");
+    if (file is null) return (IResult)Results.BadRequest(Ok(false, "未选择文件"));
+    try
+    {
+        var bytes = new byte[file.Length];
+        await using (var s = file.OpenReadStream()) await s.ReadExactlyAsync(bytes);
+        var bundle = CredentialArchive.Decrypt(bytes, password);
+        var drafts = bundle.Accounts.Select(ca => new Account(0, ca.Name)
+        {
+            Avatar = ca.Avatar, Proxy = ca.Proxy, ForceProxy = ca.ForceProxy, Tags = ca.Tags,
+        }).ToList();
+        state.Accounts.AppendImported(drafts);
+        // 写回头像与 Cookie
+        var all = state.Accounts.All();
+        for (var i = 0; i < bundle.Accounts.Count && i < all.Count; i++)
+        {
+            var ca = bundle.Accounts[i];
+            var id = all[all.Count - bundle.Accounts.Count + i].Id;
+            if (ca.AvatarImage is { Length: > 0 })
+                await File.WriteAllBytesAsync(state.AvatarPath(id), ca.AvatarImage);
+            if (ca.Cookies.Count > 0)
+            {
+                var sb = new StringBuilder();
+                foreach (var c in ca.Cookies)
+                    sb.Append(c.Name).Append('\t').Append(c.Value).Append('\t').Append(c.Domain).Append('\t').Append(c.Path).Append('\n');
+                var dir = Path.Combine(state.DataRoot, "profiles", "acct_" + id);
+                Directory.CreateDirectory(dir);
+                await File.WriteAllTextAsync(Path.Combine(dir, "cookies.txt"), sb.ToString(), Encoding.UTF8);
+            }
+        }
+        return Results.Json(Ok(true, $"已导入 {bundle.Accounts.Count} 个账号"));
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(Ok(false, "导入失败：" + ex.Message));
+    }
+});
+
+// ==================== WebDAV 云同步 ====================
+
+app.MapGet("/api/webdav", () =>
+{
+    var c = state.Features.WebDav.Value;
+    return Results.Json(new
+    {
+        url = c.Url,
+        username = c.Username,
+        passwordSet = !string.IsNullOrEmpty(c.Password),
+        syncPasswordSet = !string.IsNullOrEmpty(c.SyncPassword),
+        autoSync = c.AutoSync,
+        lastSyncAt = c.LastSyncAt,
+        lastResult = c.LastResult,
+        deviceId = c.DeviceId,
+    });
+});
+
+app.MapPost("/api/webdav/config", (WebDavConfigReq req) =>
+{
+    // null = 保持原值；空字符串 = 清空。前端总是传完整字段，API 亦支持部分更新。
+    var url = req.Url is null ? null : req.Url.Trim().TrimEnd('/');
+    if (!string.IsNullOrEmpty(url))
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u))
+            return (IResult)Results.Json(Ok(false, "WebDAV 地址格式错误"));
+        if (u!.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps)
+            return (IResult)Results.Json(Ok(false, "WebDAV 地址必须是 http/https"));
+    }
+    state.Features.WebDav.Save(w =>
+    {
+        if (url is not null) w.Url = url;
+        if (req.Username is not null) w.Username = req.Username;
+        if (req.Password is not null) w.Password = req.Password;
+        if (req.SyncPassword is not null) w.SyncPassword = req.SyncPassword;
+        if (req.AutoSync.HasValue) w.AutoSync = req.AutoSync.Value;
+    });
+    return Results.Json(Ok());
+});
+
+app.MapPost("/api/webdav/test", async () => Results.Json(await webdav.TestAsync()));
+app.MapPost("/api/webdav/push", async () => Results.Json(await webdav.PushAsync()));
+app.MapPost("/api/webdav/pull", async () => Results.Json(await webdav.PullAsync()));
+
+// ==================== 全局设置 ====================
+
+app.MapGet("/api/settings", () => Results.Json(new
+{
+    darkTheme = state.IsDarkTheme,
+    language = state.Language,
+    autoApproveLevel = state.AutoApproveLevel,
+    taskBoardEnabled = state.TaskBoardEnabled,
+    sharedSpaceEnabled = state.SharedSpaceEnabled,
+    sharedAutoArchive = state.SharedAutoArchive,
+    pluginCatalogUrl = state.PluginCatalogUrl,
+    pluginFuelAccountId = state.PluginFuelAccountId,
+    pluginFuelDemo = state.PluginFuelDemo,
+    globalProxy = state.GlobalProxy,
+}));
+
+app.MapPost("/api/settings", async (SettingsReq req) =>
+{
+    if (req.DarkTheme.HasValue) state.SetDarkTheme(req.DarkTheme.Value);
+    if (req.Language is not null) state.SetLanguage(req.Language);
+    if (req.AutoApproveLevel.HasValue) state.SetAutoApproveLevel(req.AutoApproveLevel.Value);
+    if (req.TaskBoardEnabled.HasValue) state.SetTaskBoardEnabled(req.TaskBoardEnabled.Value);
+    if (req.SharedSpaceEnabled.HasValue) state.SetSharedSpaceEnabled(req.SharedSpaceEnabled.Value);
+    if (req.SharedAutoArchive.HasValue) state.SetSharedAutoArchive(req.SharedAutoArchive.Value);
+    if (req.PluginCatalogUrl is not null) state.SetPluginCatalogUrl(req.PluginCatalogUrl);
+    if (req.PluginFuelAccountId is not null) state.SetPluginFuelAccountId(req.PluginFuelAccountId);
+    if (req.PluginFuelDemo.HasValue) state.SetPluginFuelDemo(req.PluginFuelDemo.Value);
+    // 全局代理变更：校验格式并使所有会话失效，让继承账号立即用上新代理
+    if (req.GlobalProxy is not null)
+    {
+        var address = req.GlobalProxy.Trim();
+        if (address.Length > 0 && !ProxyConfiguration.TryParse(address, out _, out var perr))
+            return Results.Json(Ok(false, perr ?? "代理地址格式错误"));
+        if (!string.Equals(address, state.GlobalProxy, StringComparison.Ordinal))
+        {
+            state.SetGlobalProxy(address);
+            await state.InvalidateAllAsync();
+        }
+    }
+    return Results.Json(Ok());
+});
+
+// ==================== 全局代理节点管理（截图：全局代理管理） ====================
+
+app.MapGet("/api/proxy-nodes", () => Results.Json(new
+{
+    enabled = state.GlobalProxyEnabled,
+    nodes = state.Features.GlobalProxy.Value.Nodes,
+}));
+
+// 新增/编辑节点
+app.MapPost("/api/proxy-nodes", async (ProxyNodeReq req) =>
+{
+    var address = (req.Address ?? "").Trim();
+    if (address.Length == 0) return (IResult)Results.Json(Ok(false, "代理地址不能为空"));
+    if (!ProxyConfiguration.TryParse(address, out _, out var perr))
+        return (IResult)Results.Json(Ok(false, perr ?? "代理地址格式错误"));
+    string? id = null;
+    state.Features.GlobalProxy.Save(g =>
+    {
+        var node = new ProxyNode { Address = address, Remark = (req.Remark ?? "").Trim() };
+        if (g.Nodes.Count == 0) node.InUse = true;
+        g.Nodes.Add(node);
+        id = node.Id;
+    });
+    if (state.GlobalProxyEnabled) await state.InvalidateForProxyChangeAsync();
+    return Results.Json(Ok(true, id));
+});
+
+app.MapPost("/api/proxy-nodes/{id}/edit", async (string id, ProxyNodeReq req) =>
+{
+    var address = (req.Address ?? "").Trim();
+    if (!ProxyConfiguration.TryParse(address, out _, out var perr))
+        return (IResult)Results.Json(Ok(false, perr ?? "代理地址格式错误"));
+    var found = false;
+    state.Features.GlobalProxy.Save(g =>
+    {
+        var node = g.Nodes.FirstOrDefault(n => n.Id == id);
+        if (node is not null) { node.Address = address; node.Remark = (req.Remark ?? "").Trim(); node.Status = "unknown"; found = true; }
+    });
+    if (!found) return (IResult)Results.Json(Ok(false, "节点不存在"));
+    if (state.GlobalProxyEnabled) await state.InvalidateForProxyChangeAsync();
+    return Results.Json(Ok());
+});
+
+app.MapPost("/api/proxy-nodes/{id}/use", async (string id) =>
+{
+    var found = false;
+    state.Features.GlobalProxy.Save(g =>
+    {
+        foreach (var n in g.Nodes) n.InUse = n.Id == id;
+        found = g.Nodes.Any(n => n.Id == id);
+        if (found) g.Enabled = true; // 点“使用”即启用全局代理
+    });
+    if (!found) return (IResult)Results.Json(Ok(false, "节点不存在"));
+    await state.InvalidateForProxyChangeAsync();
+    return Results.Json(Ok());
+});
+
+app.MapDelete("/api/proxy-nodes/{id}", async (string id) =>
+{
+    state.Features.GlobalProxy.Save(g =>
+    {
+        var removed = g.Nodes.FirstOrDefault(n => n.Id == id);
+        g.Nodes.RemoveAll(n => n.Id == id);
+        if (removed?.InUse == true && g.Nodes.Count > 0) g.Nodes[0].InUse = true;
+    });
+    if (state.GlobalProxyEnabled) await state.InvalidateForProxyChangeAsync();
+    return Results.Json(Ok());
+});
+
+app.MapPost("/api/proxy-nodes/toggle", async (ToggleReq req) =>
+{
+    state.SetGlobalProxyEnabled(req.Enabled);
+    await state.InvalidateForProxyChangeAsync();
+    return Results.Json(Ok());
+});
+
+// 节点测活：复用与 /api/proxy-test 相同的逻辑
+app.MapPost("/api/proxy-nodes/{id}/test", async (string id) =>
+{
+    var node = state.Features.GlobalProxy.Value.Nodes.FirstOrDefault(n => n.Id == id);
+    if (node is null) return Results.Json((object)new { ok = false, error = "节点不存在" });
+    var r = await RunProxyTestAsync(node.Address);
+    state.Features.GlobalProxy.Save(g =>
+    {
+        var n = g.Nodes.FirstOrDefault(x => x.Id == id);
+        if (n is null) return;
+        n.Status = r.Ok ? "ok" : "fail";
+        n.LastMs = r.Ms;
+        n.ExitIp = r.Ip;
+        n.MuseReachable = r.MuseReachable;
+        n.CheckedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    });
+    return Results.Json((object)new
+    {
+        ok = r.Ok, ms = r.Ms, ip = r.Ip, protocol = r.Protocol,
+        museReachable = r.MuseReachable, note = r.Note, error = r.Error,
+    });
+});
+
+// 从当前账号预设导入为全局节点
+app.MapPost("/api/proxy-nodes/import-presets", async (ImportPresetsReq req) =>
+{
+    var preset = state.Features.PresetFor(req.AccountId);
+    var added = 0;
+    state.Features.GlobalProxy.Save(g =>
+    {
+        foreach (var p in preset.Nodes)
+        {
+            if (string.IsNullOrWhiteSpace(p.Address)) continue;
+            if (g.Nodes.Any(n => string.Equals(n.Address, p.Address, StringComparison.Ordinal))) continue;
+            g.Nodes.Add(new ProxyNode { Address = p.Address, Remark = p.Remark });
+            added++;
+        }
+        if (g.Nodes.Count > 0 && !g.Nodes.Any(n => n.InUse)) g.Nodes[0].InUse = true;
+    });
+    if (state.GlobalProxyEnabled) await state.InvalidateForProxyChangeAsync();
+    return Results.Json(Ok(true, $"导入 {added} 个节点"));
+});
+
+// ==================== 账号节点预设 / 宏库 / 诊断 / 合并（截图：账号配置、工具区） ====================
+
+app.MapGet("/api/presets/{id:long}", (long id) =>
+{
+    var p = state.Features.PresetFor(id);
+    return Results.Json(new { nodes = p.Nodes, autoSync = p.AutoSync, followHeartbeat = p.FollowHeartbeat });
+});
+
+app.MapPost("/api/presets/{id:long}", (long id, ProxyNodeReq req) =>
+{
+    var address = (req.Address ?? "").Trim();
+    if (!ProxyConfiguration.TryParse(address, out _, out var perr))
+        return (IResult)Results.Json(Ok(false, perr ?? "代理地址格式错误"));
+    var p = state.Features.PresetFor(id);
+    state.Features.Presets.Save(d =>
+    {
+        var target = d.Accounts[id.ToString()] ??= new AccountPreset();
+        var node = new ProxyNode { Address = address, Remark = (req.Remark ?? "").Trim() };
+        if (target.Nodes.Count == 0) node.InUse = true;
+        target.Nodes.Add(node);
+    });
+    return Results.Json(Ok());
+});
+
+app.MapDelete("/api/presets/{id:long}/{nodeId}", (long id, string nodeId) =>
+{
+    state.Features.Presets.Save(d =>
+    {
+        if (d.Accounts.TryGetValue(id.ToString(), out var p) && p is not null)
+        {
+            var removed = p.Nodes.FirstOrDefault(n => n.Id == nodeId);
+            p.Nodes.RemoveAll(n => n.Id == nodeId);
+            if (removed?.InUse == true && p.Nodes.Count > 0) p.Nodes[0].InUse = true;
+        }
+    });
+    return Results.Json(Ok());
+});
+
+// 点预设的“使用”：写入账号自身代理；在账号落盘 cookie 里记录标记供心跳识别
+app.MapPost("/api/presets/{id:long}/{nodeId}/use", async (long id, string nodeId) =>
+{
+    var p = state.Features.PresetFor(id);
+    var node = p.Nodes.FirstOrDefault(n => n.Id == nodeId);
+    if (node is null) return (IResult)Results.Json(Ok(false, "预设不存在"));
+    var a = state.Accounts.FindById(id);
+    if (a is null) return (IResult)Results.Json(Ok(false, "账号不存在"));
+    a.Proxy = node.Address;
+    state.Accounts.Update(a);
+    state.Features.Presets.Save(d =>
+    {
+        if (d.Accounts.TryGetValue(id.ToString(), out var pp) && pp is not null)
+            foreach (var n in pp.Nodes) n.InUse = n.Id == nodeId;
+    });
+    await state.InvalidateSessionAsync(id);
+    return Results.Json(Ok());
+});
+
+app.MapPost("/api/presets/{id:long}/options", (long id, PresetOptionsReq req) =>
+{
+    state.Features.Presets.Save(d =>
+    {
+        var p = d.Accounts[id.ToString()] ??= new AccountPreset();
+        p.AutoSync = req.AutoSync;
+        p.FollowHeartbeat = req.FollowHeartbeat;
+    });
+    return Results.Json(Ok());
+});
+
+app.MapGet("/api/macros", () => Results.Json(state.Features.Macros.Value.Items));
+
+app.MapPost("/api/macros", (MacroItem req) =>
+{
+    var item = new MacroItem { Title = (req.Title ?? "").Trim(), Content = req.Content ?? "" };
+    if (item.Title.Length == 0) return (IResult)Results.Json(Ok(false, "标题不能为空"));
+    state.Features.Macros.Save(m => m.Items.Add(item));
+    return Results.Json(Ok(true, item.Id));
+});
+
+app.MapPost("/api/macros/{id}/edit", (string id, MacroItem req) =>
+{
+    state.Features.Macros.Save(m =>
+    {
+        var item = m.Items.FirstOrDefault(x => x.Id == id);
+        if (item is not null) { item.Title = (req.Title ?? "").Trim(); item.Content = req.Content ?? ""; }
+    });
+    return Results.Json(Ok());
+});
+
+app.MapDelete("/api/macros/{id}", (string id) =>
+{
+    state.Features.Macros.Save(m => m.Items.RemoveAll(x => x.Id == id));
+    return Results.Json(Ok());
+});
+
+app.MapGet("/api/diagnostics/{id:long}", (long id) =>
+{
+    var a = state.Accounts.FindById(id);
+    var effective = a is null ? state.GlobalProxy : state.EffectiveProxy(a);
+    return Results.Json(new { records = state.Features.DiagFor(id), currentProxy = MaskAddress(effective) });
+});
+
+// 心跳/手动刷新：对账号当前生效代理做一次测活并落一条诊断记录
+app.MapPost("/api/diagnostics/{id:long}/refresh", async (long id) =>
+{
+    var a = state.Accounts.FindById(id);
+    if (a is null) return (IResult)Results.Json(Ok(false, "账号不存在"));
+    var proxy = state.EffectiveProxy(a);
+    var r = await RunProxyTestAsync(proxy);
+    state.Features.AppendDiag(id, new DiagRecord
+    {
+        Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+        Node = MaskAddress(proxy), Ok = r.Ok, Ms = r.Ms, Ip = r.Ip,
+        MuseReachable = r.MuseReachable, Note = r.Error ?? r.Note,
+    });
+    return Results.Json(Ok(r.Ok));
+});
+
+app.MapDelete("/api/diagnostics/{id:long}", (long id) =>
+{
+    state.Features.Diagnostics.Save(d => d.Accounts[id.ToString()] = new List<DiagRecord>());
+    return Results.Json(Ok());
+});
+
+app.MapGet("/api/merge", () => Results.Json(new { accountIds = state.Features.Merge.Value.AccountIds }));
+app.MapPost("/api/merge", (MergeData req) =>
+{
+    state.Features.Merge.Save(m => m.AccountIds = req.AccountIds.Distinct().ToList());
+    return Results.Json(Ok());
+});
+
+// ==================== proxyctl 节点源（截图：从代理服务商获取节点） ====================
+
+app.MapGet("/api/proxyctl", () =>
+{
+    var cfg = state.Features.ProxyCtl.Value;
+    return Results.Json(new { url = cfg.Url, passwordSet = !string.IsNullOrEmpty(cfg.Password) });
+});
+
+app.MapPost("/api/proxyctl/config", (ProxyCtlReq req) =>
+{
+    var url = (req.Url ?? "").Trim().TrimEnd('/');
+    if (url.Length > 0 && !Uri.TryCreate(url, UriKind.Absolute, out var u))
+        return (IResult)Results.Json(Ok(false, "面板地址格式错误"));
+    state.Features.ProxyCtl.Save(c => { c.Url = url; c.Password = req.Password ?? ""; });
+    return Results.Json(Ok());
+});
+
+// 登录 proxyctl 面板并拉取节点，转换为全局节点（socks_line 已是完整 S5 地址）
+app.MapPost("/api/proxyctl/pull", async () =>
+{
+    var cfg = state.Features.ProxyCtl.Value;
+    if (string.IsNullOrWhiteSpace(cfg.Url)) return (IResult)Results.Json(Ok(false, "请先填写 proxyctl 面板地址"));
+    try
+    {
+        var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        var cookie = new CookieContainer();
+        handler.CookieContainer = cookie;
+        using var hc = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+        var baseUri = new Uri(cfg.Url);
+        var login = await hc.PostAsync(new Uri(baseUri, "/api/login"),
+            new StringContent(JsonSerializer.Serialize(new { password = cfg.Password }), System.Text.Encoding.UTF8, "application/json"));
+        if (!login.IsSuccessStatusCode) return (IResult)Results.Json(Ok(false, "proxyctl 登录失败，请检查面板密码"));
+        var stateResp = await hc.GetAsync(new Uri(baseUri, "/api/state"));
+        if (!stateResp.IsSuccessStatusCode) return (IResult)Results.Json(Ok(false, "拉取 proxyctl 节点失败"));
+        using var doc = JsonDocument.Parse(await stateResp.Content.ReadAsStringAsync());
+        var added = 0;
+        if (doc.RootElement.TryGetProperty("nodes", out var nodes) && nodes.ValueKind == JsonValueKind.Array)
+        {
+            state.Features.GlobalProxy.Save(g =>
+            {
+                foreach (var n in nodes.EnumerateArray())
+                {
+                    string line = n.TryGetProperty("socks_line", out var sl) ? sl.GetString() ?? "" : "";
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    if (!ProxyConfiguration.TryParse(line, out _, out _)) continue;
+                    var name = n.TryGetProperty("name", out var nm) ? nm.GetString() ?? "" : "";
+                    if (g.Nodes.Any(x => string.Equals(x.Address, line, StringComparison.Ordinal))) continue;
+                    g.Nodes.Add(new ProxyNode { Address = line, Remark = name });
+                    added++;
+                }
+                if (g.Nodes.Count > 0 && !g.Nodes.Any(n => n.InUse)) g.Nodes[0].InUse = true;
+            });
+        }
+        if (state.GlobalProxyEnabled) await state.InvalidateForProxyChangeAsync();
+        return Results.Json(Ok(true, $"导入 {added} 个节点"));
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(Ok(false, "连接 proxyctl 失败：" + ex.Message));
+    }
+});
+
+// ==================== 任务面板（复用 Core.TaskBoardStore） ====================
+
+app.MapGet("/api/tasks", () => Results.Json(taskBoard.Snapshot()));
+
+app.MapDelete("/api/tasks", () =>
+{
+    taskBoard.ClearAll();
+    return Results.Json(Ok());
+});
+
+// 注入脚本（自动审批/任务探针）通过此端点上报事件，驱动任务面板
+app.MapPost("/api/tasks/event", (TaskEventReq req) =>
+{
+    var ok = taskBoard.ReportEvent(
+        req.AccountId, req.Type, req.ChatUrl, req.Title, req.Summary,
+        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    return Results.Json(Ok(ok));
+});
+
+// ==================== 反向代理 ====================
+
+app.Map("/muse/{id:long}/{**path}", HandleProxyAsync);
+
+async Task HandleProxyAsync(HttpContext ctx)
+{
+    var idRaw = ctx.Request.RouteValues["id"]?.ToString();
+    if (!long.TryParse(idRaw, out var id))
+    {
+        ctx.Response.StatusCode = 400;
+        await ctx.Response.WriteAsync("无效的账号 ID");
+        return;
+    }
+    var path = ctx.Request.RouteValues["path"]?.ToString() ?? "";
+    var targetPath = "/" + path;
+    if (ctx.Request.QueryString.HasValue) targetPath += ctx.Request.QueryString.Value;
+
+    BrowserSession session;
+    try { session = await state.GetSessionAsync(id); }
+    catch (Exception ex)
+    {
+        ctx.Response.StatusCode = 404;
+        await ctx.Response.WriteAsync("账号不存在: " + ex.Message);
+        return;
+    }
+
+    // WebSocket 升级：muse.ai 语音/实时聊天可能用到
+    if (ctx.WebSockets.IsWebSocketRequest)
+    {
+        await ProxyWebSocketAsync(ctx, session, id, targetPath);
+        return;
+    }
+
+    try
+    {
+        var upstream = await session.SendAsync(new HttpMethod(ctx.Request.Method), targetPath,
+            ctx.Request.Body, ctx.Request.Headers, ctx.RequestAborted);
+
+        ctx.Response.StatusCode = (int)upstream.StatusCode;
+        ProxyResponseRewriter.SanitizeResponseHeaders(upstream, ctx, "/muse/" + id);
+
+        var ct = upstream.Content.Headers.ContentType?.ToString();
+        var isHtml = ct?.Contains("text/html", StringComparison.OrdinalIgnoreCase) == true;
+        var inject = new InjectSettings(
+            DarkTheme: state.IsDarkTheme,
+            AutoApproveLevel: state.AutoApproveLevel,
+            TaskProbeEnabled: state.TaskBoardEnabled);
+
+        if (isHtml || ct?.Contains("text/css", StringComparison.OrdinalIgnoreCase) == true
+            || ct?.Contains("javascript", StringComparison.OrdinalIgnoreCase) == true
+            || ct?.Contains("application/json", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            var (bytes, outCt) = await ProxyResponseRewriter.RewriteBodyAsync(
+                await upstream.Content.ReadAsStreamAsync(), ct, "/muse/" + id, inject);
+            ctx.Response.ContentType = outCt;
+            await ctx.Response.Body.WriteAsync(bytes);
+        }
+        else
+        {
+            if (!string.IsNullOrEmpty(ct)) ctx.Response.ContentType = ct;
+            await upstream.Content.CopyToAsync(ctx.Response.Body);
+        }
+        session.PersistCookies();
+    }
+    catch (Exception ex)
+    {
+        ctx.Response.StatusCode = 502;
+        await ctx.Response.WriteAsync("代理请求失败: " + ex.Message);
+    }
+}
+
+async Task ProxyWebSocketAsync(HttpContext ctx, BrowserSession session, long id, string targetPath)
+{
+    // 由于浏览器到我们服务端是 WebSocket，服务端到 muse.ai 也需 WebSocket。
+    // 这里用 ClientWebSocket 建立上游连接并双向转发。
+    using var clientWs = new System.Net.WebSockets.ClientWebSocket();
+    clientWs.Options.SetRequestHeader("User-Agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36");
+    var wsUri = new Uri("wss://muse.ai" + targetPath);
+    try
+    {
+        await clientWs.ConnectAsync(wsUri, ctx.RequestAborted);
+    }
+    catch
+    {
+        ctx.Response.StatusCode = 502;
+        return;
+    }
+    var serverWs = await ctx.WebSockets.AcceptWebSocketAsync();
+    await PumpWebSocket(serverWs, clientWs, ctx.RequestAborted);
+}
+
+static async Task PumpWebSocket(System.Net.WebSockets.WebSocket a,
+    System.Net.WebSockets.WebSocket b, CancellationToken ct)
+{
+    async Task Copy(System.Net.WebSockets.WebSocket from, System.Net.WebSockets.WebSocket to)
+    {
+        var buf = new byte[64 * 1024];
+        try
+        {
+            while (!ct.IsCancellationRequested && from.State == System.Net.WebSockets.WebSocketState.Open)
+            {
+                var r = await from.ReceiveAsync(new ArraySegment<byte>(buf), ct);
+                if (r.MessageType == System.Net.WebSockets.WebSocketMessageType.Close) break;
+                await to.SendAsync(new ArraySegment<byte>(buf, 0, r.Count), r.MessageType, r.EndOfMessage, ct);
+            }
+        }
+        catch { }
+    }
+    await Task.WhenAll(Copy(a, b), Copy(b, a));
+}
+
+// ==================== SPA fallback ====================
+
+app.MapFallbackToFile("index.html");
+
+app.Run();
+
+// ==================== DTO ====================
+
+public sealed record RenameReq(string Name);
+public sealed record ConfigReq(
+    string? Name,
+    string? Avatar,
+    string? Proxy,
+    bool ForceProxy,
+    List<string>? Tags,
+    string? AvatarImageBase64,
+    bool RemoveAvatarImage);
+public sealed record MoveReq(long TargetId, bool After);
+public sealed record ThemeReq(bool Dark);
+public sealed record LevelReq(int Level);
+public sealed record ProxyTestReq(string Address);
+public sealed record ExportReq(string Password);
+public sealed record SettingsReq(
+    bool? DarkTheme,
+    string? Language,
+    int? AutoApproveLevel,
+    bool? TaskBoardEnabled,
+    bool? SharedSpaceEnabled,
+    bool? SharedAutoArchive,
+    string? PluginCatalogUrl,
+    string? PluginFuelAccountId,
+    bool? PluginFuelDemo,
+    string? GlobalProxy);
+
+public sealed record TaskEventReq(long AccountId, string Type, string? ChatUrl, string? Title, string? Summary);
+
+public sealed record ProxyNodeReq(string? Address, string? Remark);
+public sealed record ToggleReq(bool Enabled);
+public sealed record ImportPresetsReq(long AccountId);
+public sealed record PresetOptionsReq(bool AutoSync, bool FollowHeartbeat);
+public sealed record ProxyCtlReq(string? Url, string? Password);
+public sealed record WebDavConfigReq(
+    string? Url,
+    string? Username,
+    string? Password,
+    string? SyncPassword,
+    bool? AutoSync);
+
+/// <summary>代理测活结果。用命名参数构造，避免与 record 位置参数混淆。</summary>
+public sealed record ProxyTestResult(
+    bool Ok,
+    long Ms = 0,
+    string? Error = null,
+    string? Protocol = null,
+    string? Ip = null,
+    bool? MuseReachable = null,
+    string? Note = null);

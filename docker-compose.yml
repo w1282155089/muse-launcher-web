@@ -1,0 +1,14 @@
+version: "3.8"
+
+services:
+  muse-launcher:
+    build: .
+    container_name: muse-launcher-web
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/app/data
+    environment:
+      ASPNETCORE_URLS: http://0.0.0.0:8080
+      TZ: Asia/Shanghai

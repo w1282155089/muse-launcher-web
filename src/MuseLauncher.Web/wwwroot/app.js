@@ -1,0 +1,692 @@
+'use strict';
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => Array.from(document.querySelectorAll(s));
+
+// ---------- i18n ----------
+const I18N = {
+  zh: {
+    drawer_title:'Muse 账号', accounts_count_fmt:(n)=>`${n} 个账号 · 相互隔离`,
+    add_account:'添加 Muse 账号', add_account_sub:'新开一个独立无痕的 muse.ai 页面',
+    drawer_footnote:'每个账号使用完全隔离的存储环境，登录后状态持久保留，账号之间互不串数据。',
+    search_ph:'搜索名称或标签', global_settings:'全局设置', account_config:'账号配置',
+    avatar:'头像', avatar_hint:'1-2 个字符或 Emoji，可上传图片', upload_image:'上传图片', remove:'移除',
+    name:'名称', proxy:'代理', detect:'探测', test:'测活',
+    proxy_hint:'留空则继承全局代理（若也未设置则跟随系统网络），支持 http / https / socks5',
+    tags:'标签', tags_hint:'用逗号分隔，用于搜索过滤', save:'保存', delete:'删除账号',
+    empty_title:'还没有 Muse 账号', empty_sub:'每个账号都是一个完全隔离的无痕环境',
+    empty_add:'添加第一个 Muse 账号', back_muse:'← 返回 Muse', open_browser:'在浏览器打开',
+    status_logged:'已登录 · 独立环境', status_not_logged:'未登录 · 无痕环境',
+    theme:'外观主题', theme_hint:'日夜模式，实时同步到网页', language:'界面语言',
+    lang_system:'跟随系统', autoapprove:'自动审批助手',
+    autoapprove_hint:'L0 关闭 / L1 前台 / L2 多账号 / L3 全后台',
+    taskboard:'主任务面板', taskboard_hint:'跨账号汇总进行中 / 待审核任务',
+    sharedspace:'本地共享区', sharedspace_hint:'跨账号共享工作区',
+    cred_export:'加密凭证导出', cred_export_hint:'导出全部账号（含 Cookie 与代理），密码至少 8 位',
+    cred_import:'加密凭证导入', cred_import_hint:'追加账号，不覆盖现有数据',
+    export:'导出', import:'导入', plugins:'插件系统', plugins_hint:'自定义插件清单地址',
+    done:'完成', tasks:'主任务面板', confirm_delete:'确定删除该账号及其全部隔离数据？',
+    rename:'重命名', reorder:'调整顺序', created:'已创建隔离环境', saved:'已保存',
+    deleted:'已删除账号', proxy_ok:'连接成功', proxy_fail:'测活失败',
+    global_proxy:'全局代理', global_proxy_hint:'所有未单独配置代理的账号默认继承此代理，支持 http / https / socks5（含账号密码）',
+    proxy_muse_ok:'muse.ai 可达', proxy_muse_bad:'muse.ai 不可达（代理本身正常）',
+    tools:'工具', gproxy_summary:'已关闭 · 各账号用自己的代理 · 点按管理',
+    gproxy_summary_on:(n)=>`已开启 · ${n} 个节点 · 点按管理`,
+    macros:'宏库', macros_summary:'提示词模板一键插入',
+    merge_accounts:'合并账号', merge_hint:'勾选账号后并排显示，可在同一屏对比多个会话（各自仍独立隔离）',
+    global_proxy_manage:'全局代理管理', gproxy_manage_hint:'节点点按按钮使用 / 编辑 / 测活 / 删除',
+    gproxy_switch:'全局代理开关', gproxy_switch_off:'已关闭', gproxy_switch_on:'已开启 · 账号留空时使用“使用中”节点',
+    use:'使用', edit:'编辑', del:'删除', gproxy_add:'+ 添加全局节点（粘贴代理行）',
+    gproxy_import_preset:'从当前账号预设导入', remark_ph:'备注（可选，如“备用”）',
+    proxyctl_source:'proxyctl 节点源', proxyctl_hint:'填入 proxyctl 面板地址与密码，一键拉取其节点（可选）',
+    save_source:'保存来源', pull_nodes:'拉取节点',
+    use_global:'全局代理', copy:'复制', qrcode:'二维码', scan_import:'扫码导入',
+    node_presets:'节点预设', node_presets_hint:'把常用节点存为账号预设，点“使用”即可一键填入本账号，一次一个，不干扰全局',
+    presets_none:'0 个节点', add_current:'+ 添加当前',
+    preset_autosync:'节点预设上的自动同步', preset_autosync_hint:'当预设在页面上被自动切换到别的节点时同步选中项（默认关闭）',
+    heartbeat:'跟随心跳（5秒探测）', heartbeat_hint:'节点被自动切换时同步当前选择项（建议开启，便于页面自动换IP）',
+    diagnostics:'状态与诊断', node_health:'节点健康',
+    diagnostics_hint:'5分钟窗口统计节点健康；上报失败后自动标记失活',
+    refresh:'刷新状态', clear_log:'清空日志',
+    diag_none:'暂无诊断记录', diag_current:'当前节点', diag_exit:'出口 IP', diag_checks:'检测次数',
+    copied:'已复制', add:'添加', macro_title_ph:'标题', macro_content_ph:'提示词内容',
+    macros_hint:'点击模板复制到剪贴板，可在 Muse 输入框粘贴',
+    webdav_sync:'云同步', webdav_summary:'未配置 · 点按设置 WebDAV',
+    webdav_summary_on:(n)=>`已配置 · 设备 ${n||'-'} · 点按管理`,
+    webdav_hint:'把账号、登录态、头像与代理加密后存到 WebDAV 网盘；其他设备填相同地址与同步密码即可拉取。数据全程加密，密码不会上传。',
+    webdav_url:'WebDAV 地址', webdav_url_hint:'指向一个可读写的文件路径（完整 URL），例如坚果云 / Nextcloud / 自建 WebDAV',
+    webdav_account:'账号 / 密码', webdav_syncpass:'同步密码（加密用）',
+    webdav_syncpass_hint:'用于本地加密快照，绝不上传。遗忘后无法恢复云端数据。',
+    webdav_autosync:'自动同步', webdav_autosync_hint:'账号或登录态变化后每 30 秒自动上传',
+    webdav_save:'保存配置', webdav_test:'测试连接', webdav_push:'上传到云盘', webdav_pull:'从云盘同步',
+    webdav_saved:'配置已保存', webdav_pull_confirm:'从云盘同步会按名称合并账号并覆盖同名账号的登录态与配置（不会删除本地独有账号）。确定继续？',
+    webdav_never:'尚未同步', webdav_device:'本机标识', webdav_last:'最近同步',
+  },
+  en: {
+    drawer_title:'Muse Accounts', accounts_count_fmt:(n)=>`${n} accounts · isolated`,
+    add_account:'Add Muse Account', add_account_sub:'Open a new isolated muse.ai page',
+    drawer_footnote:'Each account uses a fully isolated storage environment; login persists and accounts never mix data.',
+    search_ph:'Search name or tags', global_settings:'Global Settings', account_config:'Account Config',
+    avatar:'Avatar', avatar_hint:'1-2 chars or Emoji, or upload an image', upload_image:'Upload image', remove:'Remove',
+    name:'Name', proxy:'Proxy', detect:'Detect', test:'Test',
+    proxy_hint:'Blank = inherit global proxy (or system network if unset). Supports http / https / socks5',
+    tags:'Tags', tags_hint:'Comma separated, used for search', save:'Save', delete:'Delete account',
+    empty_title:'No Muse accounts yet', empty_sub:'Each account is a fully isolated private environment',
+    empty_add:'Add your first Muse account', back_muse:'← Back to Muse', open_browser:'Open in browser',
+    status_logged:'Logged in · isolated', status_not_logged:'Not logged in · private',
+    theme:'Appearance', theme_hint:'Dark/light mode, synced to the web page', language:'Language',
+    lang_system:'Follow system', autoapprove:'Auto-approve assistant',
+    autoapprove_hint:'L0 Off / L1 Foreground / L2 Multi-account / L3 Full background',
+    taskboard:'Task board', taskboard_hint:'Cross-account running / review tasks',
+    sharedspace:'Shared space', sharedspace_hint:'Cross-account shared workspace',
+    cred_export:'Export encrypted credentials', cred_export_hint:'Export all accounts (cookies & proxies), password ≥ 8 chars',
+    cred_import:'Import encrypted credentials', cred_import_hint:'Append accounts, never overwrite',
+    export:'Export', import:'Import', plugins:'Plugin system', plugins_hint:'Custom plugin catalog URL',
+    done:'Done', tasks:'Task board', confirm_delete:'Delete this account and all its isolated data?',
+    rename:'Rename', reorder:'Reorder', created:'Isolated environment created', saved:'Saved',
+    deleted:'Account deleted', proxy_ok:'Connected', proxy_fail:'Test failed',
+    global_proxy:'Global proxy', global_proxy_hint:'Accounts without their own proxy inherit this one. Supports http / https / socks5 (with credentials)',
+    proxy_muse_ok:'muse.ai reachable', proxy_muse_bad:'muse.ai unreachable (proxy itself works)',
+    tools:'Tools', gproxy_summary:'Off · each account uses its own proxy · tap to manage',
+    gproxy_summary_on:(n)=>`On · ${n} nodes · tap to manage`,
+    macros:'Macro library', macros_summary:'One-tap prompt templates',
+    merge_accounts:'Merge accounts', merge_hint:'Select accounts to view side by side; each stays isolated',
+    global_proxy_manage:'Global proxy management', gproxy_manage_hint:'Tap node buttons to use / edit / test / delete',
+    gproxy_switch:'Global proxy switch', gproxy_switch_off:'Off', gproxy_switch_on:'On · accounts with no proxy use the active node',
+    use:'Use', edit:'Edit', del:'Delete', gproxy_add:'+ Add global node (paste proxy line)',
+    gproxy_import_preset:'Import from current account presets', remark_ph:'Remark (optional, e.g. "backup")',
+    proxyctl_source:'proxyctl node source', proxyctl_hint:'Enter proxyctl panel URL and password to pull its nodes (optional)',
+    save_source:'Save source', pull_nodes:'Pull nodes',
+    use_global:'Global proxy', copy:'Copy', qrcode:'QR code', scan_import:'Scan import',
+    node_presets:'Node presets', node_presets_hint:'Save frequently-used nodes as account presets; tap Use to fill this account, one at a time, without affecting global',
+    presets_none:'0 nodes', add_current:'+ Add current',
+    preset_autosync:'Auto-sync on presets', preset_autosync_hint:'Sync selection when a preset auto-switches nodes on the page (off by default)',
+    heartbeat:'Follow heartbeat (5s probe)', heartbeat_hint:'Sync current node when it auto-switches (recommended for auto IP rotation)',
+    diagnostics:'Status & diagnostics', node_health:'Node health',
+    diagnostics_hint:'Node health over a 5-minute window; auto-mark inactive after failures',
+    refresh:'Refresh', clear_log:'Clear log',
+    diag_none:'No diagnostic records', diag_current:'Current node', diag_exit:'Exit IP', diag_checks:'Checks',
+    copied:'Copied', add:'Add', macro_title_ph:'Title', macro_content_ph:'Prompt content',
+    macros_hint:'Click a template to copy it to clipboard, then paste into Muse',
+    webdav_sync:'Cloud sync', webdav_summary:'Not configured · tap to set up WebDAV',
+    webdav_summary_on:(n)=>`Configured · device ${n||'-'} · tap to manage`,
+    webdav_hint:'Accounts, login state, avatars and proxies are encrypted and stored on a WebDAV drive. Other devices with the same URL and sync password can pull them. Data is encrypted end-to-end; passwords are never uploaded.',
+    webdav_url:'WebDAV URL', webdav_url_hint:'A writable file path (full URL), e.g. Nutstore / Nextcloud / self-hosted WebDAV',
+    webdav_account:'Username / password', webdav_syncpass:'Sync password (encryption)',
+    webdav_syncpass_hint:'Used to encrypt the local snapshot; never uploaded. All devices must match. Cannot recover cloud data if lost.',
+    webdav_autosync:'Auto sync', webdav_autosync_hint:'Auto-upload every 30s when accounts or login state change',
+    webdav_save:'Save config', webdav_test:'Test connection', webdav_push:'Upload to cloud', webdav_pull:'Sync from cloud',
+    webdav_saved:'Config saved', webdav_pull_confirm:'Syncing from cloud merges accounts by name and overwrites login state/config for matching names (local-only accounts are kept). Continue?',
+    webdav_never:'Never synced', webdav_device:'Device ID', webdav_last:'Last sync',
+  }
+};
+let lang = 'zh';
+function t(k, ...args){ const v=(I18N[lang]||I18N.zh)[k] ?? k; return typeof v==='function'?v(...args):v; }
+function applyI18n(){
+  document.documentElement.lang = lang==='en'?'en':'zh-CN';
+  $$('[data-i18n]').forEach(el=>el.textContent=t(el.dataset.i18n));
+  $$('[data-i18n-ph]').forEach(el=>el.placeholder=t(el.dataset.i18nPh));
+}
+
+// ---------- state ----------
+let accounts = [], currentId = -1, settings = {}, editingId = null;
+const frames = new Map(); // id -> iframe
+const state = { nodes: [], gproxyEnabled: false, mergeIds: new Set() };
+
+// ---------- api ----------
+async function api(url, opts={}){
+  const r = await fetch(url, opts);
+  const ct = r.headers.get('content-type')||'';
+  if(ct.includes('application/json')) return r.json();
+  return r;
+}
+const jsonOpts=(body,method='POST')=>({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+
+async function toast(msg){ const el=$('#toast'); el.textContent=msg; el.classList.remove('hidden');
+  clearTimeout(toast._t); toast._t=setTimeout(()=>el.classList.add('hidden'),2600); }
+
+// ---------- load ----------
+async function loadAll(){
+  const a = await api('/api/accounts');
+  accounts = a.accounts||[]; currentId=a.currentId??-1;
+  if(a.notice==='recovered') toast('账号数据已从备份恢复 / Recovered from backup');
+  settings = await api('/api/settings');
+  lang = settings.language==='system' ? (navigator.language.startsWith('zh')?'zh':'en') : settings.language;
+  applyI18n();
+  document.documentElement.dataset.theme = settings.darkTheme?'dark':'light';
+  syncSettingsUI();
+  renderRail(); renderDrawerList();
+  // 合并视图状态
+  const merge=await api('/api/merge'); state.mergeIds=new Set(merge.accountIds||[]);
+  // 全局代理摘要
+  const gp=await api('/api/proxy-nodes'); state.nodes=gp.nodes||[]; state.gproxyEnabled=!!gp.enabled;
+  updateGproxySummary(state.nodes,state.gproxyEnabled);
+  // WebDAV 同步摘要
+  try{ state.webdav=await api('/api/webdav'); updateWebdavSummary(); }catch(e){}
+  if(state.mergeIds.size>1) applyMergeView(); else ensureFrame();
+}
+
+// ---------- rail ----------
+function avatarStyle(a){
+  const p=`/api/avatars/${a.id}`;
+  return a.hasImage ? `background-image:url(${p})` : '';
+}
+function renderRail(){
+  const box=$('#railAvatars'); box.innerHTML='';
+  accounts.forEach(a=>{
+    const b=document.createElement('button');
+    b.className='rail-avatar'+(a.id===currentId?' active':'');
+    if(a.avatarImage) b.style.backgroundImage=`url(data:image/png;base64,${a.avatarImage})`;
+    else b.textContent=(a.avatar||'m').slice(0,2);
+    b.title=a.name;
+    b.innerHTML+=`<span class="dot${a.logged?' on':''}"></span>`;
+    b.onclick=()=>selectAccount(a.id);
+    box.appendChild(b);
+  });
+}
+
+async function selectAccount(id){
+  currentId=id;
+  await api(`/api/accounts/${id}/current`,{method:'POST'});
+  renderRail(); renderDrawerList(); ensureFrame(); closeDrawer();
+  // 刷新登录态（异步）
+  api(`/api/auth/${id}`).then(r=>{
+    const a=accounts.find(x=>x.id===id); if(a){a.logged=r.logged; renderRail(); renderDrawerList();}
+  }).catch(()=>{});
+}
+
+// ---------- frames ----------
+function ensureFrame(){
+  const box=$('#frames');
+  $$('.frame',box).forEach(f=>f.classList.add('hidden'));
+  if(currentId<0){ $('#emptyState').classList.remove('hidden'); return; }
+  $('#emptyState').classList.add('hidden');
+  let f=frames.get(currentId);
+  if(!f){
+    f=document.createElement('iframe');
+    f.className='frame'; f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals');
+    f.src=`/muse/${currentId}/`;
+    frames.set(currentId,f); box.appendChild(f);
+  }
+  f.classList.remove('hidden');
+}
+
+// ---------- drawer ----------
+function openDrawer(){ $('#drawer').classList.remove('hidden'); $('#drawerScrim').classList.remove('hidden'); }
+function closeDrawer(){ $('#drawer').classList.add('hidden'); $('#drawerScrim').classList.add('hidden'); }
+
+function renderDrawerList(){
+  const list=$('#accountList'); list.innerHTML='';
+  const q=($('#searchInput').value||'').trim().toLowerCase();
+  const filtered=accounts.filter(a=>!q || a.name.toLowerCase().includes(q) || (a.tags||[]).some(t=>t.toLowerCase().includes(q)));
+  $('#accountsCount').textContent=t('accounts_count_fmt',accounts.length);
+  filtered.forEach(a=>{
+    const row=document.createElement('div');
+    row.className='acc-row'+(a.id===currentId?' active':'');
+    const av=a.avatarImage?`<div class="acc-avatar" style="background-image:url(data:image/png;base64,${a.avatarImage})"></div>`
+      :`<div class="acc-avatar">${(a.avatar||'m').slice(0,2)}</div>`;
+    const tags=(a.tags||[]).map(x=>`<span class="tag">${esc(x)}</span>`).join('');
+    row.innerHTML=`${av}<div class="acc-info"><div class="acc-name">${esc(a.name)}${tags}</div>
+      <div class="acc-status"><span class="dot${a.logged?' on':''}"></span>${a.logged?t('status_logged'):t('status_not_logged')}</div></div>
+      <div class="acc-actions">
+        <button data-act="config" title="${t('account_config')}"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+        <button data-act="rename" title="${t('rename')}"><svg viewBox="0 0 24 24"><path d="M4 20h4L20 8l-4-4L4 16v4z"/></svg></button>
+        <button data-act="delete" title="${t('delete')}"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
+      </div>`;
+    row.onclick=(e)=>{ const act=e.target.closest('[data-act]')?.dataset.act;
+      if(act==='config'){ openConfig(a); }
+      else if(act==='rename'){ const n=prompt(t('rename'),a.name); if(n?.trim()) api(`/api/accounts/${a.id}/rename`,jsonOpts({name:n.trim()})).then(()=>loadAll()); }
+      else if(act==='delete'){ if(confirm(t('confirm_delete'))) api(`/api/accounts/${a.id}`,{method:'DELETE'}).then(()=>{frames.get(a.id)?.remove();frames.delete(a.id);loadAll();toast(t('deleted'));}); }
+      else selectAccount(a.id);
+    };
+    list.appendChild(row);
+  });
+}
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+async function addAccount(){
+  const a=await api('/api/accounts',{method:'POST'});
+  await loadAll(); await selectAccount(a.id); closeDrawer(); toast(t('created'));
+}
+
+// ---------- config modal ----------
+function closeConfig(){ $('#configModal').classList.add('hidden'); editingId=null; }
+
+async function saveConfig(){
+  const tags=$('#cfgTags').value.split(',').map(x=>x.trim()).filter(Boolean).slice(0,12);
+  let avatarImageBase64, removeAvatarImage=$('#cfgRemoveImage').dataset.removed==='1';
+  const file=$('#cfgAvatarFile').files[0];
+  if(file){ avatarImageBase64=await fileToBase64(file); removeAvatarImage=false; }
+  const body={name:$('#cfgName').value.trim(),avatar:$('#cfgAvatar').value.trim()||'m',
+    proxy:$('#cfgProxy').value.trim(),forceProxy:false,tags,avatarImageBase64,removeAvatarImage};
+  await api(`/api/accounts/${editingId}/config`,jsonOpts(body));
+  await loadAll(); closeConfig(); toast(t('saved'));
+}
+
+function fileToBase64(file){return new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result.split(',')[1]);r.onerror=rej;r.readAsDataURL(file);});}
+
+function renderProxyResult(el,r){
+  if(r.ok){
+    el.className='proxy-result ok';
+    const muse = r.museReachable===undefined ? '' :
+      (r.museReachable ? ` · ${t('proxy_muse_ok')}` : ` · ${t('proxy_muse_bad')}`);
+    el.textContent=`${t('proxy_ok')} · ${r.ms}ms · ${r.protocol||''}${r.ip?' '+r.ip:''}${muse}${r.note?' · '+r.note:''}`;
+  }else{
+    el.className='proxy-result err';el.textContent=`${t('proxy_fail')}: ${r.error}`;
+  }
+}
+async function testProxy(){
+  const el=$('#proxyResult'); el.className='proxy-result'; el.textContent='Testing…';
+  const r=await api('/api/proxy-test',jsonOpts({address:$('#cfgProxy').value.trim()}));
+  renderProxyResult(el,r);
+}
+
+// ---------- settings ----------
+function syncSettingsUI(){
+  $('#setTheme').classList.toggle('on',!!settings.darkTheme);
+  $('#setLanguage').value=settings.language||'system';
+  $('#setAutoApprove').value=String(settings.autoApproveLevel||0);
+  $('#setTaskBoard').classList.toggle('on',!!settings.taskBoardEnabled);
+  $('#setSharedSpace').classList.toggle('on',!!settings.sharedSpaceEnabled);
+  $('#setPluginUrl').value=settings.pluginCatalogUrl||'';
+  $('#setGlobalProxy').value=settings.globalProxy||'';
+  $('#gproxyResult').textContent='';$('#gproxyResult').className='proxy-result';
+}
+async function testGlobalProxy(){
+  const el=$('#gproxyResult'); el.className='proxy-result'; el.textContent='Testing…';
+  const address=$('#setGlobalProxy').value.trim();
+  const r=await api('/api/proxy-test',jsonOpts({address}));
+  renderProxyResult(el,r);
+  if(r.ok) await pushSettings({globalProxy:address}); // 测活通过即保存
+}
+async function pushSettings(patch){
+  settings={...settings,...patch};
+  await api('/api/settings',jsonOpts(patch));
+}
+function openSettings(){ $('#settingsModal').classList.remove('hidden'); }
+function closeSettings(){ $('#settingsModal').classList.add('hidden'); loadAll(); }
+
+async function exportCreds(){
+  const pw=$('#credPassword').value;
+  if(pw.length<8){ toast('密码至少 8 位 / password ≥ 8 chars'); return; }
+  const r=await fetch('/api/credentials/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pw})});
+  if(!r.ok){toast('导出失败');return;}
+  const blob=await r.blob(); const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download='muse-credentials.musecred'; a.click();
+  URL.revokeObjectURL(a.href);
+}
+async function importCreds(){
+  const f=$('#credFile').files[0]; if(!f){toast('请选择文件');return;}
+  const pw=$('#credPassword').value;
+  const fd=new FormData(); fd.append('file',f); fd.append('password',pw);
+  const r=await api('/api/credentials/import',{method:'POST',body:fd});
+  toast(r.msg||(r.ok?'已导入':'导入失败')); if(r.ok) loadAll();
+}
+
+// ---------- task panel ----------
+async function refreshTasks(){
+  if($('#taskPanel').classList.contains('hidden')) return;
+  const s=await api('/api/tasks'); const list=$('#taskList'); list.innerHTML='';
+  (s.tasks||[]).forEach(task=>{
+    const d=document.createElement('div'); d.className='task-item';
+    const badge=task.state===1?'<span class="badge review">待审核</span>':task.state===2?'<span class="badge done">完成</span>':'<span class="badge run">进行中</span>';
+    d.innerHTML=`<div class="t">${esc(task.title||'任务')}${badge}</div><div class="s">${esc(task.summary||'')}</div>`;
+    d.onclick=()=>{selectAccount(task.accountId);};
+    list.appendChild(d);
+  });
+  if(!(s.tasks||[]).length) list.innerHTML='<div class="s" style="color:var(--muted)">暂无任务 / No tasks</div>';
+}
+
+// ---------- 全局代理节点管理 ----------
+async function openGproxyModal(){
+  await loadGproxyNodes();
+  const cfg=await api('/api/proxyctl');
+  $('#proxyctlUrl').value=cfg.url||'';
+  $('#proxyctlPass').value='';
+  $('#proxyctlResult').textContent='';$('#proxyctlResult').className='proxy-result';
+  $('#gproxyModal').classList.remove('hidden');
+}
+function closeGproxyModal(){ $('#gproxyModal').classList.add('hidden'); loadAll(); }
+async function loadGproxyNodes(){
+  const d=await api('/api/proxy-nodes');
+  state.nodes=d.nodes||[];
+  state.gproxyEnabled=!!d.enabled;
+  $('#gproxySwitch').classList.toggle('on',state.gproxyEnabled);
+  $('#gproxySwitchState').textContent=state.gproxyEnabled?t('gproxy_switch_on'):t('gproxy_switch_off');
+  const list=$('#gproxyNodes'); list.innerHTML='';
+  (d.nodes||[]).forEach(n=>{
+    const card=document.createElement('div');
+    card.className='node-card'+(n.inUse?' inuse':'');
+    const status=` <span class="status-pill ${n.status||'unknown'}">${esc(n.status||'unknown')}</span>`;
+    const badge=n.inUse?`<div class="node-badge">★ ${esc(t('use')+' · '+t('gproxy_switch_on').split('·')[0].trim())}</div>`:'';
+    card.innerHTML=`<div class="node-addr">${esc(n.address)}${status}</div>
+      ${n.remark?`<div class="node-remark">${esc(n.remark)}</div>`:''}${badge}
+      ${n.exitIp?`<div class="node-remark">出口 ${esc(n.exitIp)} · ${n.lastMs??'-'}ms</div>`:''}
+      <div class="node-actions">
+        <button class="mini-btn primary" data-a="use">${esc(t('use'))}</button>
+        <button class="mini-btn" data-a="edit">${esc(t('edit'))}</button>
+        <button class="mini-btn" data-a="test">${esc(t('test'))}</button>
+        <button class="mini-btn" data-a="del">${esc(t('del'))}</button>
+      </div>`;
+    card.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>nodeAction(n,b.dataset.a,card));
+    list.appendChild(card);
+  });
+  if(!(d.nodes||[]).length) list.innerHTML='<div class="hint-block">—</div>';
+  updateGproxySummary(d.nodes||[],state.gproxyEnabled);
+}
+function updateGproxySummary(nodes,enabled){
+  const el=$('#gproxySummary');
+  if(!el)return;
+  el.textContent=enabled?t('gproxy_summary_on',nodes.length):t('gproxy_summary');
+}
+async function nodeAction(n,act,card){
+  if(act==='use'){ await api(`/api/proxy-nodes/${n.id}/use`,{method:'POST'}); await loadGproxyNodes(); toast(t('saved')); }
+  else if(act==='del'){ if(!confirm(t('confirm_delete')))return; await api(`/api/proxy-nodes/${n.id}`,{method:'DELETE'}); await loadGproxyNodes(); }
+  else if(act==='test'){
+    const btn=card.querySelector('[data-a="test"]'); btn.textContent='…';
+    const r=await api(`/api/proxy-nodes/${n.id}/test`,{method:'POST'});
+    toast(r.ok?`${t('proxy_ok')} ${r.ms}ms${r.museReachable===false?' · '+t('proxy_muse_bad'):''}`:`${t('proxy_fail')}: ${r.error||''}`);
+    await loadGproxyNodes();
+  }
+  else if(act==='edit'){
+    const addr=prompt(t('proxy'),n.address); if(addr===null)return;
+    const remark=prompt(t('remark_ph'),n.remark||'')||'';
+    const r=await api(`/api/proxy-nodes/${n.id}/edit`,jsonOpts({address:addr.trim(),remark}));
+    toast(r.ok?t('saved'):(r.msg||t('proxy_fail'))); await loadGproxyNodes();
+  }
+}
+async function addGproxyNode(){
+  const addr=prompt(t('gproxy_add'),'socks5://host:1080'); if(!addr?.trim())return;
+  const remark=prompt(t('remark_ph'),'')||'';
+  const r=await api('/api/proxy-nodes',jsonOpts({address:addr.trim(),remark}));
+  toast(r.ok?t('saved'):(r.msg||t('proxy_fail'))); await loadGproxyNodes();
+}
+async function importPresetToGlobal(){
+  if(editingId==null && currentId<0){ toast(t('proxy_fail')); return; }
+  const id=currentId;
+  const r=await api('/api/proxy-nodes/import-presets',jsonOpts({accountId:id}));
+  toast(r.msg||(r.ok?'OK':t('proxy_fail'))); await loadGproxyNodes();
+}
+
+// ---------- 宏库 ----------
+async function openMacroModal(){ await renderMacros(); $('#macroModal').classList.remove('hidden'); }
+function closeMacroModal(){ $('#macroModal').classList.add('hidden'); }
+async function renderMacros(){
+  const items=await api('/api/macros'); const list=$('#macroList'); list.innerHTML='';
+  items.forEach(m=>{
+    const card=document.createElement('div'); card.className='macro-card';
+    card.innerHTML=`<div class="node-addr">${esc(m.title)}</div><div class="node-remark">${esc(m.content)}</div>
+      <div class="macro-actions">
+        <button class="mini-btn primary" data-a="copy">${esc(t('copy'))}</button>
+        <button class="mini-btn" data-a="edit">${esc(t('edit'))}</button>
+        <button class="mini-btn" data-a="del">${esc(t('del'))}</button>
+      </div>`;
+    card.querySelector('[data-a="copy"]').onclick=()=>{copyText(m.content);toast(t('copied'));};
+    card.querySelector('[data-a="edit"]').onclick=async()=>{
+      const ti=prompt(t('macro_title_ph'),m.title); if(ti===null)return;
+      const co=prompt(t('macro_content_ph'),m.content)??m.content;
+      await api(`/api/macros/${m.id}/edit`,jsonOpts({title:ti,content:co})); await renderMacros();
+    };
+    card.querySelector('[data-a="del"]').onclick=async()=>{ if(confirm(t('confirm_delete'))){await api(`/api/macros/${m.id}`,{method:'DELETE'});await renderMacros();} };
+    list.appendChild(card);
+  });
+}
+function copyText(s){ if(navigator.clipboard?.writeText) navigator.clipboard.writeText(s).catch(()=>{});
+  else {const ta=document.createElement('textarea');ta.value=s;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');}catch(e){}ta.remove();} }
+async function addMacro(){
+  const title=$('#macroTitle').value.trim(), content=$('#macroContent').value;
+  if(!title){toast(t('proxy_fail'));return;}
+  const r=await api('/api/macros',jsonOpts({title,content}));
+  if(r.ok){$('#macroTitle').value='';$('#macroContent').value='';await renderMacros();toast(t('saved'));}
+}
+
+// ---------- WebDAV 云同步 ----------
+function updateWebdavSummary(){
+  const el=$('#webdavSummary'); if(!el)return;
+  const w=state.webdav||{};
+  el.textContent=w.url?t('webdav_summary_on',w.deviceId):t('webdav_summary');
+}
+async function openWebdavModal(){
+  const w=await api('/api/webdav'); state.webdav=w;
+  $('#webdavUrl').value=w.url||'';
+  $('#webdavUser').value=w.username||'';
+  $('#webdavPass').value='';
+  $('#webdavSyncPass').value='';
+  $('#webdavPass').placeholder=w.passwordSet?'•••••• (已保存，留空不改)':'密码 / 应用密码';
+  $('#webdavSyncPass').placeholder=w.syncPasswordSet?(lang==='en'?'•••••• (saved, leave blank to keep)':'•••••• (已保存，留空不改)'):(lang==='en'?'At least 8 chars, same on all devices':'至少 8 位，所有设备必须一致');
+  $('#webdavAutoSync').classList.toggle('on',!!w.autoSync);
+  $('#webdavConfigResult').textContent=''; $('#webdavConfigResult').className='proxy-result';
+  renderWebdavStatus();
+  updateWebdavSummary();
+  $('#webdavModal').classList.remove('hidden');
+}
+function closeWebdavModal(){ $('#webdavModal').classList.add('hidden'); loadAll().catch(()=>{}); }
+function renderWebdavStatus(){
+  const w=state.webdav||{}; const el=$('#webdavStatus');
+  if(!w.url){ el.innerHTML=`<div style="color:var(--muted)">${esc(t('webdav_summary'))}</div>`; return; }
+  const last=w.lastSyncAt?new Date(w.lastSyncAt).toLocaleString():t('webdav_never');
+  el.innerHTML=`<div>${esc(t('webdav_device'))}: ${esc(w.deviceId||'-')}</div>`+
+    `<div>${esc(t('webdav_last'))}: ${esc(last)}</div>`+
+    `<div>${esc(w.lastResult||'')}</div>`;
+}
+function showWebdavResult(r){
+  const el=$('#webdavConfigResult');
+  el.className='proxy-result '+(r.ok?'ok':'err'); el.textContent=r.msg||'';
+}
+async function saveWebdavConfig(){
+  const body={url:$('#webdavUrl').value.trim(),username:$('#webdavUser').value.trim(),autoSync:$('#webdavAutoSync').classList.contains('on')};
+  const p=$('#webdavPass').value, sp=$('#webdavSyncPass').value;
+  if(p) body.password=p;
+  if(sp){ if(sp.length<8){ showWebdavResult({ok:false,msg:lang==='en'?'Sync password ≥ 8 chars':'同步密码至少 8 位'}); return; } body.syncPassword=sp; }
+  const r=await api('/api/webdav/config',jsonOpts(body));
+  showWebdavResult({ok:r.ok,msg:r.ok?t('webdav_saved'):(r.msg||'')});
+  state.webdav=await api('/api/webdav'); renderWebdavStatus(); updateWebdavSummary();
+}
+async function webdavPush(){
+  showWebdavResult({ok:true,msg:'…'});
+  const r=await api('/api/webdav/push',{method:'POST'});
+  showWebdavResult(r);
+  state.webdav=await api('/api/webdav'); renderWebdavStatus();
+}
+async function webdavPull(){
+  if(!confirm(t('webdav_pull_confirm')))return;
+  showWebdavResult({ok:true,msg:'…'});
+  const r=await api('/api/webdav/pull',{method:'POST'});
+  showWebdavResult(r);
+  state.webdav=await api('/api/webdav'); renderWebdavStatus();
+  if(r.ok){ $$('.frame').forEach(f=>f.remove()); frames.clear(); await loadAll(); }
+}
+
+// ---------- 合并账号 ----------
+async function openMergeModal(){
+  const d=await api('/api/merge'); state.mergeIds=new Set(d.accountIds||[]);
+  const list=$('#mergeList'); list.innerHTML='';
+  accounts.forEach(a=>{
+    const row=document.createElement('label'); row.className='node-card';
+    row.innerHTML=`<input type="checkbox" ${state.mergeIds.has(a.id)?'checked':''}> <span class="node-addr">${esc(a.name)}</span>`;
+    row.querySelector('input').onchange=(e)=>{ if(e.target.checked)state.mergeIds.add(a.id); else state.mergeIds.delete(a.id); };
+    list.appendChild(row);
+  });
+  $('#mergeModal').classList.remove('hidden');
+}
+function closeMergeModal(){ $('#mergeModal').classList.add('hidden'); }
+async function saveMerge(){
+  await api('/api/merge',jsonOpts({accountIds:[...state.mergeIds]}));
+  $('#mergeModal').classList.add('hidden'); applyMergeView(); toast(t('saved'));
+}
+function applyMergeView(){
+  $$('.frame').forEach(f=>f.classList.add('hidden'));
+  const ids=state.mergeIds?[...state.mergeIds]:[];
+  if(ids.length>1){ $('#frames').classList.add('merge-mode');
+    ids.forEach(id=>{ let f=frames.get(id);
+      if(!f){f=document.createElement('iframe');f.className='frame';f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals');f.src=`/muse/${id}/`;frames.set(id,f);$('#frames').appendChild(f);}
+      f.classList.remove('hidden'); f.classList.add('merge-tile'); });
+  }else{ $('#frames').classList.remove('merge-mode'); $$('.frame').forEach(f=>f.classList.remove('merge-tile')); ensureFrame(); }
+}
+
+// ---------- 账号节点预设 / 诊断 ----------
+async function openConfig(a){
+  editingId=a.id;
+  $('#cfgName').value=a.name||'';
+  $('#cfgAvatar').value=a.avatar||'m';
+  $('#cfgProxy').value=a.proxy||'';
+  $('#cfgTags').value=(a.tags||[]).join(', ');
+  $('#proxyResult').textContent=''; $('#proxyResult').className='proxy-result';
+  const prev=$('#configAvatarPreview');
+  if(a.avatarImage) prev.style.backgroundImage=`url(data:image/png;base64,${a.avatarImage})`;
+  else { prev.style.backgroundImage=''; prev.textContent=(a.avatar||'m').slice(0,2); }
+  $('#cfgRemoveImage').classList.toggle('hidden',!a.avatarImage);
+  await loadPreset(a.id); await loadDiagnostics(a.id);
+  $('#configModal').classList.remove('hidden');
+}
+async function loadPreset(id){
+  const p=await api(`/api/presets/${id}`);
+  $('#presetCount').textContent=`${(p.nodes||[]).length} ${t('presets_none').replace(/0\s*/,'')}`;
+  $('#presetAutoSync').classList.toggle('on',!!p.autoSync);
+  $('#presetHeartbeat').classList.toggle('on',p.followHeartbeat!==false);
+  const list=$('#presetList'); list.innerHTML='';
+  (p.nodes||[]).forEach(n=>{
+    const card=document.createElement('div'); card.className='preset-card'+(n.inUse?' inuse':'');
+    card.innerHTML=`<div class="node-addr">${esc(n.address)}${n.inUse?' <span class="status-pill ok">★</span>':''}</div>
+      ${n.remark?`<div class="node-remark">${esc(n.remark)}</div>`:''}
+      <div class="preset-actions">
+        <button class="mini-btn primary" data-a="use">${esc(t('use'))}</button>
+        <button class="mini-btn" data-a="del">${esc(t('del'))}</button>
+      </div>`;
+    card.querySelector('[data-a="use"]').onclick=async()=>{await api(`/api/presets/${id}/${n.id}/use`,{method:'POST'});$('#cfgProxy').value=n.address;await loadPreset(id);toast(t('saved'));};
+    card.querySelector('[data-a="del"]').onclick=async()=>{await api(`/api/presets/${id}/${n.id}`,{method:'DELETE'});await loadPreset(id);};
+    list.appendChild(card);
+  });
+}
+async function addCurrentPreset(){
+  const addr=$('#cfgProxy').value.trim(); if(!addr){toast(t('proxy_fail'));return;}
+  const r=await api(`/api/presets/${editingId}`,jsonOpts({address:addr,remark:''}));
+  toast(r.ok?t('saved'):(r.msg||t('proxy_fail'))); await loadPreset(editingId);
+}
+async function pushPresetOptions(){
+  await api(`/api/presets/${editingId}/options`,jsonOpts({
+    autoSync:$('#presetAutoSync').classList.contains('on'),
+    followHeartbeat:$('#presetHeartbeat').classList.contains('on'),
+  }));
+}
+async function loadDiagnostics(id){
+  const d=await api(`/api/diagnostics/${id}`);
+  const info=$('#diagInfo');
+  info.innerHTML=`<div>${esc(t('diag_current'))}: ${esc(d.currentProxy||'-')}</div>`+
+    `<div>${esc(t('diag_checks'))}: ${(d.records||[]).length}</div>`;
+  const log=$('#diagLog'); log.innerHTML='';
+  (d.records||[]).slice(0,30).forEach(r=>{
+    const row=document.createElement('div'); row.className='d-row '+(r.ok?'ok':'fail');
+    row.textContent=`${new Date(r.ts).toLocaleString()} · ${r.node} · ${r.ms}ms${r.ip?' · '+r.ip:''}${r.note?' · '+r.note:''}`;
+    log.appendChild(row);
+  });
+  if(!(d.records||[]).length) log.innerHTML=`<div style="color:var(--muted)">${esc(t('diag_none'))}</div>`;
+}
+async function refreshDiagnostics(){
+  const btn=$('#diagRefresh'); btn.textContent='…';
+  await api(`/api/diagnostics/${editingId}/refresh`,{method:'POST'});
+  await loadDiagnostics(editingId); toast(t('refresh'));
+}
+async function useGlobalProxy(){ $('#cfgProxy').value=''; toast(t('gproxy_switch_on')); }
+function showQr(){
+  const addr=$('#cfgProxy').value.trim();
+  if(!addr){toast(t('proxy_fail'));return;}
+  try{
+    const qr=qrcode(0,'M'); qr.addData(addr); qr.make();
+    $('#qrImage').innerHTML=qr.createSvgTag(6,2);
+    $('#qrScanWrap').classList.add('hidden'); $('#qrTitle').textContent=t('qrcode');
+    $('#qrModal').classList.remove('hidden');
+  }catch(e){toast(t('proxy_fail'));}
+}
+function showScan(){
+  $('#qrImage').innerHTML=''; $('#qrScanWrap').classList.remove('hidden');
+  $('#qrScanInput').value=''; $('#qrTitle').textContent=t('scan_import');
+  $('#qrModal').classList.remove('hidden');
+}
+async function confirmScan(){
+  const addr=$('#qrScanInput').value.trim(); if(!addr){toast(t('proxy_fail'));return;}
+  $('#cfgProxy').value=addr; $('#qrModal').classList.add('hidden'); toast(t('saved'));
+}
+
+// ---------- events ----------
+$('#menuBtn').onclick=openDrawer;
+$('#drawerClose').onclick=closeDrawer;
+$('#drawerScrim').onclick=closeDrawer;
+$('#railAdd').onclick=addAccount;
+$('#drawerAdd').onclick=addAccount;
+$('#emptyAdd').onclick=addAccount;
+$('#searchInput').oninput=renderDrawerList;
+$('#configBack').onclick=closeConfig;
+$('#cfgSave').onclick=saveConfig;
+$('#cfgTest').onclick=testProxy;
+$('#cfgDetect').onclick=()=>toast('浏览器版无法扫描本机 Clash 端口，请手动填写代理地址');
+// 账号配置：代理快捷操作 / 预设 / 诊断
+$('#cfgUseGlobal').onclick=useGlobalProxy;
+$('#cfgCopyProxy').onclick=()=>{copyText($('#cfgProxy').value.trim());toast(t('copied'));};
+$('#cfgQrProxy').onclick=showQr;
+$('#cfgScanProxy').onclick=showScan;
+$('#presetAddCurrent').onclick=addCurrentPreset;
+$('#presetAutoSync').onclick=async(e)=>{e.currentTarget.classList.toggle('on');await pushPresetOptions();};
+$('#presetHeartbeat').onclick=async(e)=>{e.currentTarget.classList.toggle('on');await pushPresetOptions();};
+$('#diagRefresh').onclick=refreshDiagnostics;
+$('#diagClear').onclick=async()=>{await api(`/api/diagnostics/${editingId}`,{method:'DELETE'});await loadDiagnostics(editingId);toast(t('clear_log'));};
+// 二维码弹窗
+$('#qrBack').onclick=()=>$('#qrModal').classList.add('hidden');
+$('#qrScanConfirm').onclick=confirmScan;
+// 工具区
+$('#toolGlobalProxy').onclick=openGproxyModal;
+$('#toolMacros').onclick=openMacroModal;
+$('#toolWebdav').onclick=openWebdavModal;
+$('#mergeBtn').onclick=openMergeModal;
+// WebDAV 云同步弹窗
+$('#webdavBack').onclick=closeWebdavModal;
+$('#webdavDone').onclick=closeWebdavModal;
+$('#webdavSave').onclick=saveWebdavConfig;
+$('#webdavTest').onclick=async()=>{showWebdavResult({ok:true,msg:'…'});showWebdavResult(await api('/api/webdav/test',{method:'POST'}));};
+$('#webdavPush').onclick=webdavPush;
+$('#webdavPull').onclick=webdavPull;
+// 全局代理管理弹窗
+$('#gproxyBack').onclick=closeGproxyModal;
+$('#gproxyDone').onclick=closeGproxyModal;
+$('#gproxySwitch').onclick=async(e)=>{const v=!e.currentTarget.classList.contains('on');await api('/api/proxy-nodes/toggle',jsonOpts({enabled:v}));await loadGproxyNodes();};
+$('#gproxyAdd').onclick=addGproxyNode;
+$('#gproxyImportPreset').onclick=importPresetToGlobal;
+$('#proxyctlSave').onclick=async()=>{const r=await api('/api/proxyctl/config',jsonOpts({url:$('#proxyctlUrl').value.trim(),password:$('#proxyctlPass').value}));toast(r.ok?t('saved'):(r.msg||t('proxy_fail')));};
+$('#proxyctlPull').onclick=async()=>{const el=$('#proxyctlResult');el.textContent='…';const r=await api('/api/proxyctl/pull',{method:'POST'});el.className='proxy-result '+(r.ok?'ok':'err');el.textContent=r.msg||(r.ok?'OK':t('proxy_fail'));if(r.ok)await loadGproxyNodes();};
+// 宏库
+$('#macroBack').onclick=closeMacroModal;
+$('#macroDone').onclick=closeMacroModal;
+$('#macroAdd').onclick=addMacro;
+// 合并账号
+$('#mergeBack').onclick=closeMergeModal;
+$('#mergeDone').onclick=saveMerge;
+$('#cfgRemoveImage').onclick=()=>{ $('#cfgRemoveImage').dataset.removed='1'; $('#cfgRemoveImage').classList.add('hidden'); $('#configAvatarPreview').style.backgroundImage=''; $('#configAvatarPreview').textContent=($('#cfgAvatar').value||'m').slice(0,2); };
+$('#cfgAvatarFile').onchange=async(e)=>{const f=e.target.files[0];if(!f)return;const b64=await fileToBase64(f);$('#configAvatarPreview').style.backgroundImage=`url(data:image/png;base64,${b64})`;$('#cfgRemoveImage').dataset.removed='0';$('#cfgRemoveImage').classList.remove('hidden');};
+$('#cfgDelete').onclick=async()=>{if(!confirm(t('confirm_delete')))return;await api(`/api/accounts/${editingId}`,{method:'DELETE'});frames.get(editingId)?.remove();frames.delete(editingId);closeConfig();loadAll();toast(t('deleted'));};
+$('#globalSettingsBtn').onclick=openSettings;
+$('#settingsBack').onclick=closeSettings;
+$('#settingsClose').onclick=closeSettings;
+$('#setTheme').onclick=async()=>{const v=!$('#setTheme').classList.contains('on');$('#setTheme').classList.toggle('on',v);document.documentElement.dataset.theme=v?'dark':'light';await pushSettings({darkTheme:v});toast('主题已同步到网页 / Theme synced');};
+$('#setLanguage').onchange=async(e)=>{await pushSettings({language:e.target.value});lang=e.target.value==='system'?(navigator.language.startsWith('zh')?'zh':'en'):e.target.value;applyI18n();};
+$('#setAutoApprove').onchange=async(e)=>pushSettings({autoApproveLevel:parseInt(e.target.value)});
+$('#setTaskBoard').onclick=async()=>{const v=!$('#setTaskBoard').classList.contains('on');$('#setTaskBoard').classList.toggle('on',v);await pushSettings({taskBoardEnabled:v});if(v)$('#taskPanel').classList.remove('hidden');};
+$('#setSharedSpace').onclick=async()=>{const v=!$('#setSharedSpace').classList.contains('on');$('#setSharedSpace').classList.toggle('on',v);await pushSettings({sharedSpaceEnabled:v});};
+$('#setPluginUrl').onchange=async(e)=>pushSettings({pluginCatalogUrl:e.target.value.trim()});
+$('#setGlobalProxy').onchange=async(e)=>pushSettings({globalProxy:e.target.value.trim()});
+$('#gproxyTest').onclick=testGlobalProxy;
+$('#credExport').onclick=exportCreds;
+$('#credImport').onclick=()=>$('#credFile').click();
+$('#credFile').onchange=importCreds;
+$('#taskClose').onclick=()=>$('#taskPanel').classList.add('hidden');
+$('#backBtn').onclick=()=>{const f=frames.get(currentId);if(f?.contentWindow)try{f.contentWindow.history.back();}catch(e){}};
+$('#forwardBtn').onclick=()=>{const f=frames.get(currentId);if(f?.contentWindow)try{f.contentWindow.history.forward();}catch(e){}};
+$('#openExternalBtn').onclick=()=>window.open('https://muse.ai/','_blank','noopener');
+
+setInterval(refreshTasks,4000);
+// 心跳：账号配置弹窗开启且跟随心跳开启时，每5秒探测一次并刷新诊断
+setInterval(async()=>{
+  if($('#configModal').classList.contains('hidden')||editingId==null) return;
+  if(!$('#presetHeartbeat').classList.contains('on')) return;
+  try{ await api(`/api/diagnostics/${editingId}/refresh`,{method:'POST'}); await loadDiagnostics(editingId); }catch(e){}
+},5000);
+loadAll().catch(e=>toast('加载失败: '+e.message));
