@@ -14,14 +14,14 @@ RUN dotnet publish src/MuseLauncher.Web/MuseLauncher.Web.csproj \
 # ---------- runtime ----------
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
 WORKDIR /app
-ENV ASPNETCORE_URLS=http://0.0.0.0:8080 \
+ENV ASPNETCORE_URLS=http://0.0.0.0:16661 \
     DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=0
 
 COPY --from=build /app/publish .
 RUN mkdir -p /app/data/profiles /app/data/avatars && \
     chown -R app:app /app/data
 
-EXPOSE 8080
+EXPOSE 16661
 VOLUME ["/app/data"]
 
 ENTRYPOINT ["dotnet", "MuseLauncher.Web.dll"]

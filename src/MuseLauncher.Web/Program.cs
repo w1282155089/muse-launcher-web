@@ -19,7 +19,7 @@ var builder = WebApplication.CreateBuilder(args);
 // 以程序集所在目录为内容根，确保从任意工作目录启动时都能定位 wwwroot 与 data
 builder.WebHost.UseContentRoot(AppContext.BaseDirectory);
 builder.WebHost.UseUrls(
-    builder.Configuration["ASPNETCORE_URLS"] ?? "http://0.0.0.0:8080");
+    builder.Configuration["ASPNETCORE_URLS"] ?? "http://0.0.0.0:16661");
 
 builder.Services.ConfigureHttpJsonOptions(o =>
 {

@@ -6,9 +6,9 @@ services:
     container_name: muse-launcher-web
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "16661:16661"
     volumes:
       - ./data:/app/data
     environment:
-      ASPNETCORE_URLS: http://0.0.0.0:8080
+      ASPNETCORE_URLS: http://0.0.0.0:16661
       TZ: Asia/Shanghai

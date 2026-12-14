@@ -105,7 +105,7 @@
 ```bash
 cd muse-launcher-web
 docker compose up -d --build
-# 访问 http://服务器IP:8080
+# 访问 http://服务器IP:16661
 ```
 
 数据持久化在宿主 `./data` 目录（账号配置、头像、每账号 Cookie）。
@@ -116,7 +116,7 @@ docker compose up -d --build
 # 需先安装 .NET 8 SDK：https://dotnet.microsoft.com/download/dotnet/8.0
 ./build.sh
 dotnet publish/MuseLauncher.Web.dll
-# 访问 http://localhost:8080
+# 访问 http://localhost:16661
 ```
 
 ### 配置代理（访问 muse.ai 通常需要）
@@ -164,7 +164,7 @@ dotnet publish/MuseLauncher.Web.dll
 
 ### 反向代理（可选，生产建议加 HTTPS）
 
-用 Nginx 把 8080 暴露到 443：
+用 Nginx 把 16661 暴露到 443：
 
 ```nginx
 server {
@@ -173,7 +173,7 @@ server {
     ssl_certificate     /path/fullchain.pem;
     ssl_certificate_key /path/privkey.pem;
     location / {
-        proxy_pass http://127.0.0.1:8080;
+        proxy_pass http://127.0.0.1:16661;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
