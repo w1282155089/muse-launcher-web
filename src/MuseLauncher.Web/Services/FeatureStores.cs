@@ -138,6 +138,7 @@ public sealed class WebDavConfig
 /// <summary>聚合所有新功能的存储与变更操作。</summary>
 public sealed class FeatureStores
 {
+    public string DataRoot { get; }
     public JsonFileStore<GlobalProxyData> GlobalProxy { get; }
     public JsonFileStore<AccountPresetData> Presets { get; }
     public JsonFileStore<MacroData> Macros { get; }
@@ -145,9 +146,12 @@ public sealed class FeatureStores
     public JsonFileStore<MergeData> Merge { get; }
     public JsonFileStore<ProxyCtlConfig> ProxyCtl { get; }
     public JsonFileStore<WebDavConfig> WebDav { get; }
+    public JsonFileStore<ProxyCoreConfig> ProxyCore { get; }
+    public JsonFileStore<SubscriptionData> Subscriptions { get; }
 
     public FeatureStores(string dataRoot)
     {
+        DataRoot = dataRoot;
         GlobalProxy = new JsonFileStore<GlobalProxyData>(Path.Combine(dataRoot, "proxy-nodes.json"));
         Presets = new JsonFileStore<AccountPresetData>(Path.Combine(dataRoot, "account-presets.json"));
         Macros = new JsonFileStore<MacroData>(Path.Combine(dataRoot, "macros.json"));
@@ -155,6 +159,8 @@ public sealed class FeatureStores
         Merge = new JsonFileStore<MergeData>(Path.Combine(dataRoot, "merge.json"));
         ProxyCtl = new JsonFileStore<ProxyCtlConfig>(Path.Combine(dataRoot, "proxyctl.json"));
         WebDav = new JsonFileStore<WebDavConfig>(Path.Combine(dataRoot, "webdav.json"));
+        ProxyCore = new JsonFileStore<ProxyCoreConfig>(Path.Combine(dataRoot, "proxy-core.json"));
+        Subscriptions = new JsonFileStore<SubscriptionData>(Path.Combine(dataRoot, "subscriptions.json"));
 
         // 首次初始化内置提示词模板
         if (Macros.Value.Items.Count == 0)

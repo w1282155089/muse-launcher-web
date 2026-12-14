@@ -72,6 +72,9 @@
 |---|---|---|---|
 | 多账号完全隔离 | ✅ | ✅ | 服务端独立 Cookie 会话，等价实现 |
 | 每账号独立代理（http/https/socks5+账密） | ✅ | ✅ | 复用 Core `LoopbackProxyBridge` |
+| **多协议代理（vless / vmess / ss / trojan / hy2 / tuic）** | ✅ | ✅ | vless：Reality、ws+tls、grpc、httpupgrade、tcp（含 `xtls-rprx-vision` flow）；vmess：ws+tls、tcp、grpc、h2；由内置内核 sing-box 统一落地为本地 `mixed 127.0.0.1:1081`，上层无感 |
+| **代理范围切换** | ✅ 全手机 VPN / 本应用 | ⚠️ 本应用 / 服务端全局 | 网页版没有 TUN 权限：「全手机 VPN」映射为「服务端全局」（订阅拉取、测活等内部出站也走内核）；「分应用代理」不适用 |
+| **节点订阅** | ✅ | ✅ | 支持 Base64 / 明文链接 / Clash YAML / sing-box JSON；拉取后可刷新、一键导入节点池 |
 | **全局代理多节点管理** | ✅ | ✅ | 工具区进入：开关、节点列表（使用/编辑/测活/删除）、添加节点、从账号预设导入；账号留空时继承“使用中”节点 |
 | **账号节点预设** | ✅ | ✅ | 每账号存常用节点，一键“使用”填入；自动同步开关 + 5 秒心跳跟随探测 |
 | **状态与诊断 / 节点健康日志** | ✅ | ✅ | 出口 IP、检测次数、最近上报日志；失败自动标记失活；可手动刷新/清空 |
@@ -121,16 +124,55 @@ dotnet publish/MuseLauncher.Web.dll
 
 ### 配置代理（访问 muse.ai 通常需要）
 
-进入侧栏「全局设置 → 全局代理」，填入代理地址并点「测活」，通过后会立即保存；也可直接填写后离开输入框保存。
+进入侧栏「工具 → 全局代理」，顶部输入框可直接粘贴**任意节点链接**，点「保存并启动」即可（会同时写入节点池并设为“使用中”）：
 
-- 支持格式：`http://host:port`、`http://user:pass@host:port`、`socks5://host:port`、`socks5://user:pass@host:port`
-- 层级规则：**账号配置里的代理优先**；账号留空时继承全局代理；两者都为空才走服务器系统网络
-- 全局代理变更会自动重建所有会话，让继承账号立即生效
-- 「测活」先用稳定端点取出口 IP 与延迟验证代理链路，再单独探测 muse.ai 可达性：
-  - `连接成功 … · muse.ai 可达` → 一切正常
-  - `连接成功 … · muse.ai 不可达（代理本身正常）` → 代理可用，但该出口 IP 到 muse.ai 的链路被目标站点或中间网络限制，需更换出口节点
-  - `测活失败 …` → 代理地址/账密有误或代理服务不可用
-- 代理凭证只保存在服务端 `data/app.json`（账号级在 `data/accounts.json`），不会写入源码或前端静态文件；请妥善保管 `data` 目录并加入 `.gitignore`
+| 协议 | 支持范围 | 链接示例 |
+|---|---|---|
+| `vless` | Reality、ws+tls、grpc、httpupgrade、tcp（`flow=xtls-rprx-vision` 透传） | `vless://uuid@host:443?security=reality&sni=…&pbk=…&sid=…&type=tcp&flow=xtls-rprx-vision#名称` |
+| `vmess` | ws+tls、tcp、grpc、h2 | `vmess://<base64(json)>` |
+| `ss` / `trojan` / `hysteria2` / `tuic` | SIP002 SS、trojan+ws/grpc、hy2（含 salamander obfs）、tuic | `ss://…`、`trojan://…`、`hysteria2://…`、`tuic://…` |
+| `http` / `https` / `socks5` | 原生直连，无需内核 | `socks5://user:pass@host:1080` |
+
+- **测活**：先用稳定端点取出口 IP 与延迟验证链路，再单独探测 muse.ai 可达性（三种结果：正常 / 代理正常但 muse.ai 不可达 / 测活失败）
+- **历史记录**：最近 10 条链接以胶囊形式保留，点一下填回输入框
+- **代理范围**：
+  - `仅本应用`（默认）——只有账号会话（iframe 内的 muse.ai 请求）与节点测活经内核
+  - `服务端全局`——订阅拉取等**服务端内部出站**也经内核（相当于原版「全手机 VPN」）
+  - 原版「分应用代理」在服务端无对应概念，未实现
+- **层级规则**：账号配置里的代理优先 → 账号留空继承全局“使用中”节点 → 都为空则走服务器系统网络；代理变更会自动重建会话
+- 代理凭证只保存在服务端 `data/`（`proxy-nodes.json` / `accounts.json`），不进源码与前端静态文件；`data/` 已在 `.gitignore` 中
+
+### 内置代理内核（vless / vmess 等协议必需）
+
+`vless / vmess / ss / trojan / hysteria2 / tuic` 由 **sing-box** 内核落地：程序按节点生成配置，起一个 `mixed 127.0.0.1:1081` 入站，再把它当作 `socks5://127.0.0.1:1081` 交给各账号会话。
+
+内核来源（按优先级）：
+
+1. 环境变量 `MUSEL_SINGBOX` / `SINGBOX_BIN` / `SING_BOX` 指向可执行文件
+2. `data/bin/sing-box`（Windows 为 `sing-box.exe`）
+3. 系统 `PATH`
+4. Docker 镜像内置：`/app/bin/sing-box`（见 `Dockerfile`，构建时可 `--build-arg WITH_SINGBOX=0` 跳过）
+
+界面「全局代理 → 代理内核」右侧的「安装内核」按钮会从 GitHub 最新 release 自动下载对应平台包并解压到 `data/bin/`（受限网络可手动放置文件，或 `docker build --build-arg SINGBOX_URL=<直链>`）。
+
+- 状态区显示：是否安装、版本、运行端口、最近日志尾部（`data/logs/proxy-core.log`）
+- 节点切换会自动重启内核加载新配置；进程退出/启动失败会把真实原因（含 sing-box 报错行）显示在弹窗里
+- 内核未安装时，vless/vmess 节点会明确报错而不是静默失败；http/https/socks5 节点不受影响
+
+### 节点订阅
+
+「全局代理 → 节点订阅」粘贴订阅地址即可，自动识别四种格式：
+
+| 格式 | 识别方式 | 说明 |
+|---|---|---|
+| Base64 | 解码后为多行链接 | 机场最常见 |
+| 明文链接 | 直接以 `vless://` `vmess://` … 开头多行 | 原始列表 |
+| Clash YAML | 含 `proxies:` | 解析 `ws-opts` / `grpc-opts` / `reality-opts` / `tls` / `skip-cert-verify` 等 |
+| sing-box JSON | 含 `outbounds` | 解析 `transport` / `tls` / `reality` / `obfs` |
+
+- 每个订阅可「刷新」（重新拉取并保留上次节点用于离线展示）、「导入节点池」（去重后加入全局节点）、删除
+- 订阅拉取走服务端出站；范围设为「服务端全局」时可经内核拉取（受限于内核本身连通性）
+- 解析失败会回显原因（HTTP 状态码 / 格式无法识别 / 前 5 条跳过原因）
 
 ### WebDAV 云同步（多设备同步账号）
 
@@ -201,7 +243,10 @@ muse-launcher-web/
 │       │   ├── AppState.cs             # 全局状态 / 会话 LRU / 设置
 │       │   ├── BrowserSession.cs       # 每账号隔离会话（Cookie + HttpClient + 代理桥）
 │       │   ├── ProxyResponseRewriter.cs# HTML/CSS/JS 重写 + 脚本注入
-│       │   ├── FeatureStores.cs        # 全局节点/账号预设/宏库/诊断/合并/proxyctl/WebDAV 源
+│       │   ├── FeatureStores.cs        # 全局节点/账号预设/宏库/诊断/合并/proxyctl/WebDAV/内核/订阅 源
+│       │   ├── ProxyUri.cs             # vless/vmess/ss/trojan/hy2/tuic/http/socks5 解析 + sing-box 配置生成
+│       │   ├── SubscriptionParser.cs   # 订阅解析：Base64 / 明文 / Clash YAML / sing-box JSON
+│       │   ├── ProxyCoreService.cs     # 内置内核守护：二进制探测、配置落地、启停、状态、安装
 │       │   └── WebDavSyncService.cs    # WebDAV 快照加密/上传/下载合并/自动同步
 │       └── wwwroot/                    # Web 前端（无构建步骤，纯静态，含 qrcode.min.js）
 ```
@@ -217,8 +262,11 @@ muse-launcher-web/
 5. **合规**：本项目是面向 muse.ai 网页版的个人效率工具，与 Meta / muse.ai 官方无关，请遵守目标站点服务条款与当地法律法规。
 6. **proxyctl 节点源是只读集成**：网页版通过面板 API 读取 proxyctl 生成的 S5 地址（`socks_line`），不改动其服务本身。proxyctl 需另行部署（Linux + sing-box，见其源码 README），面板默认只监听 `127.0.0.1:53129`；若与网页版不在同一主机，需为其配置反代/隧道且网页版服务器要能访问到。导入后节点即独立存储于 `data/proxy-nodes.json`，proxyctl 离线不影响已导入节点。
 7. **心跳跟随的实现边界**：截图中的“5秒心跳”在网页版实现为「账号配置弹窗打开时，每 5 秒对当前生效代理做一次测活并写入诊断日志」。muse.ai 页面内由站点自身触发的节点切换无法从 iframe 跨源读取，故“自动切换节点后同步选中项”需依赖诊断探测间接反映，不做到原生版 DOM 级同步。
-8. **本地编译验证**：`.NET 8 SDK` 已装到工作区 `.dotnet`，`dotnet publish` 零错误零警告通过；前端 `app.js` 通过 Node 语法检查，中英 i18n 各 129 词条全覆盖。云端构建见 `Dockerfile`。
+8. **本地编译验证**：`.NET 8 SDK` 已装到工作区 `.dotnet`，`dotnet publish` 零错误零警告通过；前端 `app.js` 通过 Node 语法检查，中英 i18n 各 159 词条全覆盖。云端构建见 `Dockerfile`。
 9. **WebDAV 云同步的并发与命名**：同步文件为单文件全量快照，多台设备同时开启自动上传会相互覆盖，建议只让一台主力设备自动上传；账号按**名称**匹配合并（跨设备不依赖本地 ID），若对同一账号改用不同名称会视为两个账号。同步密码遗忘后无法解密云端快照，请务必保管。
+10. **多协议代理依赖内核**：`vless / vmess / ss / trojan / hysteria2 / tuic` 需要 sing-box 内核；程序只做「解析 → 生成配置 → 守护进程 → 暴露本地 mixed」，不自己实现各协议握手（Reality 需定制 TLS ClientHello，托管运行时无法自行完成）。内核缺失时会明确报错，`http/https/socks5` 不受影响。
+11. **没有 VPN/TUN 与分应用代理**：网页版跑在服务器进程里，只能代理「服务端出站」，无法接管手机全局流量；原版截图里的「全手机 VPN」对应本项目的「服务端全局」，「分应用代理」无对应概念。
+12. **代理范围的语义**：`仅本应用` = 账号会话 + 节点测活经内核；`服务端全局` = 订阅拉取等内部出站也经内核。两种范围都不改变浏览器与服务器之间的链路（浏览器直连本站）。
 
 ---
 

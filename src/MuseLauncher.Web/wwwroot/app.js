@@ -40,6 +40,21 @@ const I18N = {
     gproxy_switch:'全局代理开关', gproxy_switch_off:'已关闭', gproxy_switch_on:'已开启 · 账号留空时使用“使用中”节点',
     use:'使用', edit:'编辑', del:'删除', gproxy_add:'+ 添加全局节点（粘贴代理行）',
     gproxy_import_preset:'从当前账号预设导入', remark_ph:'备注（可选，如“备用”）',
+    gp_hint:'支持 http / https / socks5 / vless（Reality、ws+tls、grpc、httpupgrade）/ vmess（ws+tls）等协议；粘贴链接后点“保存并启动”。',
+    gp_address:'代理 / 节点链接',
+    gp_apply:'保存并启动', gp_test:'测试代理', gp_preview:'解析预览',
+    gp_history:'历史记录',
+    gp_scope:'代理范围',
+    gp_scope_app:'仅本应用（账号会话走内核 mixed 127.0.0.1:1081）',
+    gp_scope_server:'服务端全局（订阅拉取、测活等内部出站也走代理）',
+    gp_switch_scope:'切换',
+    gp_core:'代理内核',
+    gp_core_ok:'已安装', gp_core_running:'运行中', gp_core_missing:'未安装（点右侧安装）', gp_core_install:'安装内核',
+    gp_subs:'节点订阅',
+    gp_subs_hint:'支持 Base64 / 明文链接 / Clash YAML / sing-box JSON；拉取后可导入节点池',
+    gp_sub_add:'添加订阅', gp_sub_refresh_all:'全部刷新', gp_sub_none:'暂无订阅',
+    gp_sub_nodes:'个节点', gp_sub_refresh:'刷新', gp_sub_import:'导入节点池', gp_sub_need_url:'请填写订阅地址',
+    gp_starting:'正在启动…', gp_applied:'已生效：', gp_via_core:'经内置内核', proxy_empty:'请填写代理或节点链接',
     proxyctl_source:'proxyctl 节点源', proxyctl_hint:'填入 proxyctl 面板地址与密码，一键拉取其节点（可选）',
     save_source:'保存来源', pull_nodes:'拉取节点',
     use_global:'全局代理', copy:'复制', qrcode:'二维码', scan_import:'扫码导入',
@@ -99,6 +114,21 @@ const I18N = {
     gproxy_switch:'Global proxy switch', gproxy_switch_off:'Off', gproxy_switch_on:'On · accounts with no proxy use the active node',
     use:'Use', edit:'Edit', del:'Delete', gproxy_add:'+ Add global node (paste proxy line)',
     gproxy_import_preset:'Import from current account presets', remark_ph:'Remark (optional, e.g. "backup")',
+    gp_hint:'Supports http / https / socks5 / vless (Reality, ws+tls, grpc, httpupgrade) / vmess (ws+tls). Paste a link then tap Save & Start.',
+    gp_address:'Proxy / node link',
+    gp_apply:'Save & Start', gp_test:'Test proxy', gp_preview:'Preview parse',
+    gp_history:'History',
+    gp_scope:'Proxy scope',
+    gp_scope_app:'This app only (account sessions via mixed 127.0.0.1:1081)',
+    gp_scope_server:'Server-wide (internal outbound like subscriptions also proxied)',
+    gp_switch_scope:'Switch',
+    gp_core:'Proxy core',
+    gp_core_ok:'Installed', gp_core_running:'Running', gp_core_missing:'Not installed (install on the right)', gp_core_install:'Install core',
+    gp_subs:'Node subscriptions',
+    gp_subs_hint:'Base64 / plain links / Clash YAML / sing-box JSON; import into the node pool after fetching',
+    gp_sub_add:'Add subscription', gp_sub_refresh_all:'Refresh all', gp_sub_none:'No subscriptions',
+    gp_sub_nodes:' nodes', gp_sub_refresh:'Refresh', gp_sub_import:'Import', gp_sub_need_url:'Subscription URL required',
+    gp_starting:'Starting…', gp_applied:'Active:', gp_via_core:'via built-in core', proxy_empty:'Enter a proxy or node link',
     proxyctl_source:'proxyctl node source', proxyctl_hint:'Enter proxyctl panel URL and password to pull its nodes (optional)',
     save_source:'Save source', pull_nodes:'Pull nodes',
     use_global:'Global proxy', copy:'Copy', qrcode:'QR code', scan_import:'Scan import',
@@ -344,6 +374,8 @@ async function refreshTasks(){
 // ---------- 全局代理节点管理 ----------
 async function openGproxyModal(){
   await loadGproxyNodes();
+  await loadProxyCore();
+  await loadSubscriptions();
   const cfg=await api('/api/proxyctl');
   $('#proxyctlUrl').value=cfg.url||'';
   $('#proxyctlPass').value='';
@@ -410,6 +442,149 @@ async function importPresetToGlobal(){
   const id=currentId;
   const r=await api('/api/proxy-nodes/import-presets',jsonOpts({accountId:id}));
   toast(r.msg||(r.ok?'OK':t('proxy_fail'))); await loadGproxyNodes();
+}
+
+// ---------- 多协议节点 / 代理内核 / 节点订阅 ----------
+let gpCore={running:false,installed:false,scope:'app',port:1081,activeUri:'',activeName:'',lastError:'',history:[]};
+
+function shortUri(u){ const s=String(u||''); return s.length>34? s.slice(0,34)+'…': s; }
+
+async function loadProxyCore(){
+  const d=await api('/api/proxy/status'); gpCore=d;
+  $('#gpScopeText').textContent=d.scope==='server'?t('gp_scope_server'):t('gp_scope_app');
+  const parts=[];
+  if(d.installed){ parts.push(t('gp_core_ok')); if(d.running) parts.push(t('gp_core_running')); if(d.version) parts.push(d.version); }
+  else parts.push(t('gp_core_missing'));
+  if(d.lastError && !d.running) parts.push(d.lastError.slice(0,80));
+  const ct=$('#gpCoreText');
+  ct.textContent=parts.join(' · ');
+  ct.classList.toggle('err-text',!d.installed || (!!d.lastError && !d.running));
+  const log=$('#gpCoreLog');
+  if((d.tail||'').trim()){ log.textContent=d.tail; log.classList.remove('hidden'); } else { log.classList.add('hidden'); }
+  const items=d.history||[];
+  $('#gpHistoryWrap').classList.toggle('hidden',items.length===0);
+  const box=$('#gpHistory'); box.innerHTML='';
+  items.forEach(u=>{
+    const b=document.createElement('button');
+    b.className='chip'; b.textContent=shortUri(u); b.title=u;
+    b.onclick=()=>{ $('#gpUri').value=u; };
+    box.appendChild(b);
+  });
+  if(d.activeUri && !$('#gpUri').value) $('#gpUri').value=d.activeUri;
+  return d;
+}
+
+async function applyProxyUri(){
+  const uri=$('#gpUri').value.trim(); const el=$('#gpResult');
+  el.className='proxy-result';
+  if(!uri){ el.className='proxy-result err'; el.textContent=t('proxy_empty'); return; }
+  el.textContent=t('gp_starting');
+  const r=await api('/api/proxy/apply',jsonOpts({uri}));
+  if(!r.ok){
+    el.className='proxy-result err';
+    el.textContent=r.msg||t('proxy_fail');
+    await loadProxyCore(); await loadGproxyNodes(); return;
+  }
+  el.className='proxy-result ok';
+  el.textContent=`${t('gp_applied')} ${r.proxy||''}${r.requiresCore?' · '+t('gp_via_core'):''}`;
+  toast(t('saved'));
+  await loadProxyCore(); await loadGproxyNodes();
+}
+
+async function testProxyUri(){
+  const uri=$('#gpUri').value.trim(); const el=$('#gpResult');
+  el.className='proxy-result'; el.textContent='…';
+  const r=await api('/api/proxy/test',jsonOpts({uri}));
+  el.className='proxy-result '+(r.ok?'ok':'err');
+  el.textContent=r.ok
+    ? `${t('proxy_ok')} ${r.ms}ms${r.ip?' · '+r.ip:''}${r.museReachable===false?' · '+t('proxy_muse_bad'):''}`
+    : `${t('proxy_fail')}: ${r.error||''}`;
+  await loadProxyCore();
+}
+
+async function previewProxyUri(){
+  const uri=$('#gpUri').value.trim(); const el=$('#gpResult'); el.className='proxy-result';
+  const r=await api('/api/proxy/parse',jsonOpts({uri}));
+  if(!r.ok){ el.className='proxy-result err'; el.textContent=r.error||t('proxy_fail'); return; }
+  el.className='proxy-result ok';
+  const bits=[r.protocol.toUpperCase(),`${r.server}:${r.port}`,r.transport+(r.security!=='none'?'/'+r.security:'')];
+  if(r.flow) bits.push(r.flow);
+  if(r.serviceName) bits.push('grpc:'+r.serviceName);
+  if(r.requiresCore) bits.push(t('gp_via_core'));
+  if(r.note) bits.push(r.note);
+  el.textContent=bits.join(' · ');
+}
+
+async function toggleProxyScope(){
+  const next=gpCore.scope==='server'?'app':'server';
+  const r=await api('/api/proxy/scope',jsonOpts({scope:next}));
+  toast(r.ok?t(next==='server'?'gp_scope_server':'gp_scope_app'):(r.msg||t('proxy_fail')));
+  await loadProxyCore();
+}
+
+async function installProxyCore(){
+  const btn=$('#gpCoreInstall'); const old=btn.textContent;
+  btn.disabled=true; btn.textContent='…';
+  const r=await api('/api/proxy/core/install',jsonOpts({}));
+  btn.disabled=false; btn.textContent=old;
+  toast(r.msg||(r.ok?t('saved'):t('proxy_fail')));
+  await loadProxyCore();
+}
+
+async function loadSubscriptions(){
+  const d=await api('/api/subscriptions'); const list=$('#subList'); list.innerHTML='';
+  const items=d.items||[];
+  if(!items.length){ list.innerHTML=`<div class="hint-block">${esc(t('gp_sub_none'))}</div>`; return; }
+  items.forEach(s=>{
+    const card=document.createElement('div'); card.className='node-card';
+    const when=s.updatedAt?new Date(s.updatedAt).toLocaleString():'-';
+    card.innerHTML=`<div class="node-addr">${esc(s.name)} <span class="status-pill ${s.lastError?'fail':'ok'}">${s.count}${esc(t('gp_sub_nodes'))}</span></div>
+      <div class="node-remark">${esc(s.format||'-')} · ${esc(when)}${s.lastError?' · '+esc(s.lastError):''}</div>
+      <div class="node-actions">
+        <button class="mini-btn" data-a="refresh">${esc(t('gp_sub_refresh'))}</button>
+        <button class="mini-btn primary" data-a="import">${esc(t('gp_sub_import'))}</button>
+        <button class="mini-btn" data-a="del">${esc(t('del'))}</button>
+      </div>`;
+    card.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>subAction(s,b.dataset.a));
+    list.appendChild(card);
+  });
+}
+
+async function subAction(s,act){
+  const el=$('#subResult');
+  if(act==='refresh'){
+    el.className='proxy-result'; el.textContent='…';
+    const r=await api(`/api/subscriptions/${s.id}/refresh`,{method:'POST'});
+    el.className='proxy-result '+(r.ok?'ok':'err');
+    el.textContent=r.msg||`${r.format||''} · ${r.count??0}`;
+    await loadSubscriptions();
+  } else if(act==='import'){
+    const r=await api(`/api/subscriptions/${s.id}/import`,{method:'POST'});
+    toast(r.msg||'OK'); await loadGproxyNodes();
+  } else if(act==='del'){
+    if(!confirm(t('confirm_delete')))return;
+    await api(`/api/subscriptions/${s.id}`,{method:'DELETE'});
+    await loadSubscriptions();
+  }
+}
+
+async function addSubscription(){
+  const url=$('#subUrl').value.trim(); const el=$('#subResult');
+  if(!url){ toast(t('gp_sub_need_url')); return; }
+  el.className='proxy-result'; el.textContent='…';
+  const r=await api('/api/subscriptions',jsonOpts({url}));
+  el.className='proxy-result '+(r.ok?'ok':'err');
+  el.textContent=(r.ok?`${r.format} · ${r.count}`:(r.msg||t('proxy_fail')))
+    +(((r.notes||[]).length)?' · '+r.notes[0]:'');
+  if(r.ok) $('#subUrl').value='';
+  await loadSubscriptions();
+}
+
+async function refreshAllSubscriptions(){
+  const d=await api('/api/subscriptions'); const items=d.items||[]; let ok=0;
+  for(const s of items){ const r=await api(`/api/subscriptions/${s.id}/refresh`,{method:'POST'}); if(r.ok)ok++; }
+  toast(`${ok}/${items.length}`);
+  await loadSubscriptions();
 }
 
 // ---------- 宏库 ----------
@@ -655,6 +830,13 @@ $('#gproxyDone').onclick=closeGproxyModal;
 $('#gproxySwitch').onclick=async(e)=>{const v=!e.currentTarget.classList.contains('on');await api('/api/proxy-nodes/toggle',jsonOpts({enabled:v}));await loadGproxyNodes();};
 $('#gproxyAdd').onclick=addGproxyNode;
 $('#gproxyImportPreset').onclick=importPresetToGlobal;
+$('#gpApply').onclick=applyProxyUri;
+$('#gpTest').onclick=testProxyUri;
+$('#gpParse').onclick=previewProxyUri;
+$('#gpScopeBtn').onclick=toggleProxyScope;
+$('#gpCoreInstall').onclick=installProxyCore;
+$('#subAdd').onclick=addSubscription;
+$('#subRefreshAll').onclick=refreshAllSubscriptions;
 $('#proxyctlSave').onclick=async()=>{const r=await api('/api/proxyctl/config',jsonOpts({url:$('#proxyctlUrl').value.trim(),password:$('#proxyctlPass').value}));toast(r.ok?t('saved'):(r.msg||t('proxy_fail')));};
 $('#proxyctlPull').onclick=async()=>{const el=$('#proxyctlResult');el.textContent='…';const r=await api('/api/proxyctl/pull',{method:'POST'});el.className='proxy-result '+(r.ok?'ok':'err');el.textContent=r.msg||(r.ok?'OK':t('proxy_fail'));if(r.ok)await loadGproxyNodes();};
 // 宏库

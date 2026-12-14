@@ -92,6 +92,16 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .fork-tag{flex:0 0 auto;padding:1px 7px;border-radius:999px;font-weight:600;font-size:11px;
   color:#ff9f43;background:rgba(255,159,67,.14);border:1px solid rgba(255,159,67,.38)}
 :root[data-theme="light"] .fork-tag{color:#b35c00;background:rgba(255,159,67,.16);border-color:rgba(179,92,0,.3)}
+/* 多协议代理：历史 chip / 内核日志 / 错误文本 */
+.chip-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chip{max-width:100%;padding:4px 10px;border-radius:999px;border:1px solid var(--border);
+  background:var(--surface3);color:var(--muted);font-size:12px;line-height:1.4;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:.15s}
+.chip:hover{color:var(--text);border-color:var(--blue)}
+.core-log{max-height:132px;overflow:auto;margin:8px 0 0;padding:8px 10px;border-radius:10px;
+  background:var(--surface3);color:var(--muted);font-size:11px;line-height:1.5;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all}
+.err-text{color:var(--danger)!important}
 .settings-entry{display:flex;align-items:center;gap:10px;padding:12px;border-radius:10px;color:var(--muted);font-weight:500}
 .settings-entry:hover{background:var(--surface2);color:var(--text)}
 

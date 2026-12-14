@@ -13,6 +13,8 @@ public sealed class AppState
     private readonly IKeyValueStore prefs;
     public AccountsStore Accounts { get; }
     public FeatureStores Features { get; }
+    /// <summary>内置代理内核（sing-box）：负责 vless/vmess 等协议落地</summary>
+    public ProxyCoreService Core { get; }
     public string DataRoot { get; }
 
     // accountId -> 隔离会话
@@ -30,6 +32,7 @@ public sealed class AppState
         prefs = new FileKeyValueStore(Path.Combine(DataRoot, "app.json"));
         Accounts = new AccountsStore(new FileKeyValueStore(Path.Combine(DataRoot, "accounts.json")));
         Features = new FeatureStores(DataRoot);
+        Core = new ProxyCoreService(Features);
 
         // 迁移：把旧版单地址全局代理导入为节点列表中的第一个“使用中”节点
         var legacy = (prefs.GetString("globalProxy", "") ?? "").Trim();
@@ -117,6 +120,14 @@ public sealed class AppState
         var account = Accounts.FindById(accountId)
             ?? throw new KeyNotFoundException($"账号 {accountId} 不存在");
         var effectiveProxy = EffectiveProxy(account);
+        // vless/vmess 等协议节点：由内置内核落地为本地 mixed 地址后再交给会话
+        var dialableProxy = effectiveProxy;
+        if (ProxyUriParser.IsCoreProtocol(effectiveProxy))
+        {
+            var (addr, _) = await Core.ResolveAsync(effectiveProxy);
+            // 内核不可用时降级为直连（错误详情见 /api/proxy/status），避免整站不可用
+            if (addr is not null) dialableProxy = addr;
+        }
 
         BrowserSession? session = null;
         lock (gate)
@@ -124,7 +135,7 @@ public sealed class AppState
             if (sessions.TryGetValue(accountId, out session))
             {
                 // 代理配置变化（含全局代理继承） -> 会话失效
-                if (!string.Equals(session.ProxySnapshot, effectiveProxy, StringComparison.Ordinal))
+                if (!string.Equals(session.ProxySnapshot, dialableProxy, StringComparison.Ordinal))
                 {
                     _ = RetireAsync(accountId, session);
                     session = null;
@@ -140,7 +151,7 @@ public sealed class AppState
 
         if (session is not null) return session;
 
-        session = new BrowserSession(account, DataRoot, effectiveProxy);
+        session = new BrowserSession(account, DataRoot, dialableProxy);
         await session.InitializeAsync();
 
         lock (gate)

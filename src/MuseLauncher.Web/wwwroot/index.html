@@ -176,6 +176,51 @@
         <h2 data-i18n="global_proxy_manage">全局代理管理</h2>
       </header>
       <div class="modal-body">
+        <small class="hint-block" data-i18n="gp_hint">支持 http / https / socks5 / vless（Reality、ws+tls、grpc、httpupgrade）/ vmess（ws+tls）等协议；粘贴链接后点“保存并启动”。</small>
+
+        <div class="field">
+          <label data-i18n="gp_address">代理 / 节点链接</label>
+          <input id="gpUri" class="input" placeholder="vless://… / vmess://… / socks5://…" autocomplete="off">
+          <div class="proxy-chips">
+            <button id="gpApply" class="mini-btn primary" data-i18n="gp_apply">保存并启动</button>
+            <button id="gpTest" class="mini-btn" data-i18n="gp_test">测试代理</button>
+            <button id="gpParse" class="mini-btn ghost" data-i18n="gp_preview">解析预览</button>
+          </div>
+          <div id="gpResult" class="proxy-result"></div>
+        </div>
+
+        <div id="gpHistoryWrap" class="field hidden">
+          <label data-i18n="gp_history">历史记录</label>
+          <div id="gpHistory" class="chip-list"></div>
+        </div>
+
+        <div class="setting-row">
+          <div><b data-i18n="gp_scope">代理范围</b><small id="gpScopeText">—</small></div>
+          <button id="gpScopeBtn" class="mini-btn" data-i18n="gp_switch_scope">切换</button>
+        </div>
+
+        <div class="setting-row">
+          <div><b data-i18n="gp_core">代理内核</b><small id="gpCoreText">—</small></div>
+          <button id="gpCoreInstall" class="mini-btn" data-i18n="gp_core_install">安装内核</button>
+        </div>
+        <pre id="gpCoreLog" class="core-log hidden"></pre>
+
+        <div class="setting-divider"></div>
+
+        <div class="field">
+          <label data-i18n="gp_subs">节点订阅</label>
+          <small data-i18n="gp_subs_hint">支持 Base64 / 明文链接 / Clash YAML / sing-box JSON；拉取后可导入节点池</small>
+          <div id="subList" class="node-list"></div>
+          <input id="subUrl" class="input" placeholder="https://…/api/v1/client/subscribe?token=…" autocomplete="off">
+          <div class="proxy-chips">
+            <button id="subAdd" class="mini-btn primary" data-i18n="gp_sub_add">添加订阅</button>
+            <button id="subRefreshAll" class="mini-btn" data-i18n="gp_sub_refresh_all">全部刷新</button>
+          </div>
+          <div id="subResult" class="proxy-result"></div>
+        </div>
+
+        <div class="setting-divider"></div>
+
         <small class="hint-block" data-i18n="gproxy_manage_hint">节点点按按钮使用 / 编辑 / 测活 / 删除</small>
         <div class="setting-row">
           <div><b data-i18n="gproxy_switch">全局代理开关</b><small id="gproxySwitchState" data-i18n="gproxy_switch_off">已关闭</small></div>

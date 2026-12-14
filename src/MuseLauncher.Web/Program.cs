@@ -29,6 +29,8 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 builder.Services.AddSingleton<AppState>();
 builder.Services.AddSingleton<WebDavSyncService>();
+// 内置代理内核由 AppState 持有（依赖 FeatureStores），此处按实例注册便于端点注入
+builder.Services.AddSingleton(sp => sp.GetRequiredService<AppState>().Core);
 builder.Services.AddHostedService<WebDavAutoSyncWorker>();
 
 // 任务面板为内存态聚合视图（与原生版一致：运行时汇总，重启后由各账号重新上报）
@@ -37,11 +39,26 @@ var taskBoard = new TaskBoardStore();
 var app = builder.Build();
 var state = app.Services.GetRequiredService<AppState>();
 var webdav = app.Services.GetRequiredService<WebDavSyncService>();
+var core = state.Core;
+
+// 进程退出时收尾代理内核，避免遗留 sing-box 子进程
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    try { core.StopAsync().GetAwaiter().GetResult(); } catch { }
+});
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
 static object Ok(bool ok = true, string? msg = null) => new { ok, msg };
+
+// 节点地址校验：原生代理（http/https/socks5）与内核协议（vless/vmess/...）都接受
+static string? ValidateProxyAddress(string address)
+{
+    if (ProxyUriParser.IsCoreProtocol(address))
+        return ProxyUriParser.TryParse(address, out _, out var e) ? null : (e ?? "节点链接格式错误");
+    return ProxyConfiguration.TryParse(address, out _, out var err) ? null : (err ?? "代理地址格式错误");
+}
 
 // ==================== 账号 API ====================
 
@@ -179,7 +196,7 @@ app.MapPost("/api/session/{id:long}/autoapprove", (long id, LevelReq req) =>
 
 app.MapPost("/api/proxy-test", async (ProxyTestReq req) =>
 {
-    var r = await RunProxyTestAsync(req.Address);
+    var r = await RunProxyTestAsync(req.Address, core);
     return Results.Json((object)new
     {
         ok = r.Ok, ms = r.Ms, error = r.Error, protocol = r.Protocol,
@@ -188,11 +205,19 @@ app.MapPost("/api/proxy-test", async (ProxyTestReq req) =>
 });
 
 // 代理测活核心：通用端点取出口 IP + 单独探测 muse.ai，供多个端点复用
-static async Task<ProxyTestResult> RunProxyTestAsync(string? address)
+static async Task<ProxyTestResult> RunProxyTestAsync(string? address, ProxyCoreService? core = null)
 {
     if (string.IsNullOrWhiteSpace(address))
         return new ProxyTestResult(false, Error: "代理地址为空（留空即跟随系统网络）");
-    if (!ProxyConfiguration.TryParse(address, out var cfg, out var err))
+    var dial = address.Trim();
+    // vless/vmess 等协议节点：先交由内置内核落地为本地 mixed 地址
+    if (core is not null && ProxyUriParser.IsCoreProtocol(dial))
+    {
+        var (resolved, kerr) = await core.ResolveAsync(dial);
+        if (resolved is null) return new ProxyTestResult(false, Error: kerr ?? "内置代理内核不可用");
+        dial = resolved;
+    }
+    if (!ProxyConfiguration.TryParse(dial, out var cfg, out var err))
         return new ProxyTestResult(false, Error: err ?? "代理地址格式错误");
     try
     {
@@ -201,7 +226,9 @@ static async Task<ProxyTestResult> RunProxyTestAsync(string? address)
         wp.Credentials = new NetworkCredential(bridge.Username, bridge.Password);
         using var handler = new HttpClientHandler { Proxy = wp, UseProxy = true };
         using var hc = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
-        var protocol = cfg!.Protocol.ToString().ToLowerInvariant();
+        var protocol = ProxyUriParser.TryParse(address, out var shown, out _) && shown.Protocol.Length > 0
+            ? shown.Protocol
+            : cfg!.Protocol.ToString().ToLowerInvariant();
 
         string? ip = null;
         long ms;
@@ -436,8 +463,8 @@ app.MapPost("/api/proxy-nodes", async (ProxyNodeReq req) =>
 {
     var address = (req.Address ?? "").Trim();
     if (address.Length == 0) return (IResult)Results.Json(Ok(false, "代理地址不能为空"));
-    if (!ProxyConfiguration.TryParse(address, out _, out var perr))
-        return (IResult)Results.Json(Ok(false, perr ?? "代理地址格式错误"));
+    if (ValidateProxyAddress(address) is { } perr)
+        return (IResult)Results.Json(Ok(false, perr));
     string? id = null;
     state.Features.GlobalProxy.Save(g =>
     {
@@ -453,8 +480,8 @@ app.MapPost("/api/proxy-nodes", async (ProxyNodeReq req) =>
 app.MapPost("/api/proxy-nodes/{id}/edit", async (string id, ProxyNodeReq req) =>
 {
     var address = (req.Address ?? "").Trim();
-    if (!ProxyConfiguration.TryParse(address, out _, out var perr))
-        return (IResult)Results.Json(Ok(false, perr ?? "代理地址格式错误"));
+    if (ValidateProxyAddress(address) is { } perr)
+        return (IResult)Results.Json(Ok(false, perr));
     var found = false;
     state.Features.GlobalProxy.Save(g =>
     {
@@ -504,7 +531,7 @@ app.MapPost("/api/proxy-nodes/{id}/test", async (string id) =>
 {
     var node = state.Features.GlobalProxy.Value.Nodes.FirstOrDefault(n => n.Id == id);
     if (node is null) return Results.Json((object)new { ok = false, error = "节点不存在" });
-    var r = await RunProxyTestAsync(node.Address);
+    var r = await RunProxyTestAsync(node.Address, core);
     state.Features.GlobalProxy.Save(g =>
     {
         var n = g.Nodes.FirstOrDefault(x => x.Id == id);
@@ -542,6 +569,284 @@ app.MapPost("/api/proxy-nodes/import-presets", async (ImportPresetsReq req) =>
     return Results.Json(Ok(true, $"导入 {added} 个节点"));
 });
 
+// ==================== 多协议（vless/vmess…）/ 代理内核 / 节点订阅 ====================
+
+// 解析任意分享链接为结构化节点（供前端预览与校验）
+app.MapPost("/api/proxy/parse", (ProxyUriReq req) =>
+{
+    if (!ProxyUriParser.TryParse(req.Uri, out var ep, out var err))
+        return Results.Json((object)new { ok = false, error = err });
+    return Results.Json((object)new
+    {
+        ok = true,
+        protocol = ep.Protocol,
+        name = ep.Display,
+        summary = ep.Summary,
+        server = ep.Server,
+        port = ep.Port,
+        transport = ep.Transport,
+        security = ep.Security,
+        sni = ep.Sni,
+        flow = ep.Flow,
+        path = ep.Path,
+        serviceName = ep.ServiceName,
+        requiresCore = ep.RequiresCore,
+        note = ep.Note,
+    });
+});
+
+// 内核与全局代理状态
+app.MapGet("/api/proxy/status", () =>
+{
+    var st = core.Status();
+    var cfg = state.Features.ProxyCore.Value;
+    return Results.Json(new
+    {
+        running = st.Running,
+        installed = st.Installed,
+        version = st.Version,
+        port = st.Port,
+        binaryPath = st.BinaryPath,
+        startedAt = st.StartedAt,
+        lastError = st.LastError,
+        activeUri = st.ActiveUri,
+        activeName = st.ActiveName,
+        scope = st.Scope,
+        enabled = cfg.Enabled,
+        history = cfg.History,
+        logPath = st.LogPath,
+        tail = core.TailLog(12),
+    });
+});
+
+// 保存并启动：解析 → 必要时拉起内核 → 写入全局节点池并启用
+app.MapPost("/api/proxy/apply", async (ProxyApplyReq req) =>
+{
+    var raw = (req.Uri ?? "").Trim();
+    if (raw.Length == 0) return Results.Json(Ok(false, "请填写节点链接"));
+    if (ValidateProxyAddress(raw) is { } verr) return Results.Json(Ok(false, verr));
+
+    var name = (req.Name ?? "").Trim();
+    if (name.Length == 0 && ProxyUriParser.TryParse(raw, out var ep0, out _)) name = ep0.Display;
+
+    var proxyAddress = raw;
+    if (ProxyUriParser.IsCoreProtocol(raw))
+    {
+        var r = await core.EnsureAsync(raw);
+        if (!r.Ok) return Results.Json((object)new { ok = false, msg = r.Error, log = r.Log, installed = core.Status().Installed });
+        proxyAddress = r.ProxyAddress!;
+    }
+
+    var nodeId = "";
+    state.Features.GlobalProxy.Save(g =>
+    {
+        var node = g.Nodes.FirstOrDefault(n => string.Equals(n.Address, raw, StringComparison.Ordinal));
+        if (node is null)
+        {
+            node = new ProxyNode { Address = raw, Remark = name };
+            g.Nodes.Add(node);
+        }
+        else if (name.Length > 0) node.Remark = name;
+        foreach (var n in g.Nodes) n.InUse = n.Id == node.Id;
+        g.Enabled = true;
+        nodeId = node.Id;
+    });
+    if (req.Scope is "app" or "server")
+        state.Features.ProxyCore.Save(c => c.Scope = req.Scope!);
+    state.Features.ProxyCore.Save(c =>
+    {
+        c.ActiveUri = raw;
+        c.ActiveName = name;
+        c.Enabled = true;
+        c.LastError = "";
+    });
+    await state.InvalidateForProxyChangeAsync();
+    return Results.Json((object)new
+    {
+        ok = true,
+        proxy = proxyAddress,
+        nodeId,
+        name,
+        scope = state.Features.ProxyCore.Value.Scope,
+        requiresCore = ProxyUriParser.IsCoreProtocol(raw),
+    });
+});
+
+// 测试任意节点链接（含内核协议）
+app.MapPost("/api/proxy/test", async (ProxyUriReq req) =>
+{
+    var r = await RunProxyTestAsync(req.Uri, core);
+    return Results.Json((object)new
+    {
+        ok = r.Ok, ms = r.Ms, error = r.Error, protocol = r.Protocol,
+        ip = r.Ip, museReachable = r.MuseReachable, note = r.Note, log = core.TailLog(8),
+    });
+});
+
+// 停止内核
+app.MapPost("/api/proxy/stop", async () =>
+{
+    await core.StopAsync();
+    await state.InvalidateForProxyChangeAsync();
+    return Results.Json(Ok(true, "内核已停止"));
+});
+
+// 代理范围：app = 仅本应用会话；server = 服务端全局（内部出站也走代理）
+app.MapPost("/api/proxy/scope", async (ScopeReq req) =>
+{
+    var scope = (req.Scope ?? "").Trim().ToLowerInvariant();
+    if (scope is not ("app" or "server")) return Results.Json(Ok(false, "范围只能是 app / server"));
+    state.Features.ProxyCore.Save(c => c.Scope = scope);
+    await state.InvalidateForProxyChangeAsync();
+    return Results.Json(Ok(true, scope));
+});
+
+// 历史记录
+app.MapGet("/api/proxy/history", () => Results.Json(new { items = state.Features.ProxyCore.Value.History }));
+app.MapDelete("/api/proxy/history", () =>
+{
+    state.Features.ProxyCore.Save(c => c.History.Clear());
+    return Results.Json(Ok());
+});
+
+// 安装 / 更新内核二进制（默认取 GitHub 最新 release，可传自定义直链）
+app.MapPost("/api/proxy/core/install", async (CoreInstallReq req) =>
+{
+    var url = (req.Url ?? "").Trim();
+    if (url.Length == 0)
+    {
+        var resolved = await core.ResolveLatestDownloadUrlAsync();
+        if (resolved is null)
+            return Results.Json(Ok(false, "无法从 GitHub 解析内核下载地址，请手动下载后放入 data/bin/，或填写直链"));
+        url = resolved;
+    }
+    var (ok, msg) = await core.InstallAsync(url);
+    return Results.Json((object)new { ok, msg, url, binaryPath = core.FindBinary(), version = core.Status().Version });
+});
+
+// ---- 节点订阅 ----
+
+app.MapGet("/api/subscriptions", () => Results.Json(new
+{
+    items = state.Features.Subscriptions.Value.Items.Select(s => new
+    {
+        id = s.Id, name = s.Name, url = s.Url, format = s.Format, count = s.Count,
+        updatedAt = s.UpdatedAt, lastError = s.LastError,
+    }),
+}));
+
+app.MapPost("/api/subscriptions", async (SubReq req) =>
+{
+    var url = (req.Url ?? "").Trim();
+    if (url.Length == 0) return Results.Json(Ok(false, "订阅地址为空"));
+    if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https"))
+        return Results.Json(Ok(false, "订阅地址必须是 http/https"));
+
+    var fetched = await FetchSubscriptionAsync(url, core, state);
+    string id = "";
+    state.Features.Subscriptions.Save(s =>
+    {
+        var item = new SubscriptionItem
+        {
+            Name = string.IsNullOrWhiteSpace(req.Name) ? u.Host : req.Name!.Trim(),
+            Url = url,
+            Format = fetched.Format,
+            Count = fetched.Nodes.Count,
+            UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            LastError = fetched.Error ?? "",
+            Nodes = fetched.Nodes.Select(n => n.Raw).Where(r => !string.IsNullOrWhiteSpace(r)).ToList(),
+        };
+        s.Items.Add(item);
+        id = item.Id;
+    });
+    return Results.Json((object)new
+    {
+        ok = fetched.Error is null, msg = fetched.Error, id,
+        format = fetched.Format, count = fetched.Nodes.Count, notes = fetched.Notes,
+    });
+});
+
+app.MapPost("/api/subscriptions/{id}/refresh", async (string id) =>
+{
+    var item = state.Features.Subscriptions.Value.Items.FirstOrDefault(s => s.Id == id);
+    if (item is null) return Results.Json(Ok(false, "订阅不存在"));
+    var fetched = await FetchSubscriptionAsync(item.Url, core, state);
+    state.Features.Subscriptions.Save(s =>
+    {
+        var it = s.Items.FirstOrDefault(x => x.Id == id);
+        if (it is null) return;
+        it.Format = fetched.Format;
+        it.Count = fetched.Nodes.Count;
+        it.UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        it.LastError = fetched.Error ?? "";
+        if (fetched.Nodes.Count > 0)
+            it.Nodes = fetched.Nodes.Select(n => n.Raw).Where(r => !string.IsNullOrWhiteSpace(r)).ToList();
+    });
+    return Results.Json((object)new
+    {
+        ok = fetched.Error is null, msg = fetched.Error, format = fetched.Format,
+        count = fetched.Nodes.Count, notes = fetched.Notes,
+    });
+});
+
+app.MapDelete("/api/subscriptions/{id}", (string id) =>
+{
+    state.Features.Subscriptions.Save(s => s.Items.RemoveAll(x => x.Id == id));
+    return Results.Json(Ok());
+});
+
+// 把订阅里的节点导入全局节点池
+app.MapPost("/api/subscriptions/{id}/import", async (string id) =>
+{
+    var item = state.Features.Subscriptions.Value.Items.FirstOrDefault(s => s.Id == id);
+    if (item is null) return Results.Json(Ok(false, "订阅不存在"));
+    var added = 0;
+    state.Features.GlobalProxy.Save(g =>
+    {
+        foreach (var raw in item.Nodes)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            if (g.Nodes.Any(n => string.Equals(n.Address, raw, StringComparison.Ordinal))) continue;
+            if (!ProxyUriParser.TryParse(raw, out var ep, out _)) continue;
+            g.Nodes.Add(new ProxyNode { Address = raw, Remark = ep.Display });
+            added++;
+        }
+        if (g.Nodes.Count > 0 && !g.Nodes.Any(n => n.InUse)) g.Nodes[0].InUse = true;
+    });
+    if (state.GlobalProxyEnabled) await state.InvalidateForProxyChangeAsync();
+    return Results.Json(Ok(true, $"导入 {added} 个节点"));
+});
+
+// 订阅拉取：scope=server 且内核已运行时，走内核出站
+static async Task<SubscriptionParseResult> FetchSubscriptionAsync(string url, ProxyCoreService core, AppState state)
+{
+    try
+    {
+        HttpClientHandler handler = new() { AllowAutoRedirect = true };
+        var socks = core.CurrentSocksAddress();
+        if (state.Features.ProxyCore.Value.Scope == "server" && socks is not null
+            && ProxyConfiguration.TryParse(socks, out var scfg, out _))
+        {
+            handler.Proxy = new WebProxy($"http://127.0.0.1:{scfg!.Port}") { BypassProxyOnLocal = false };
+            handler.UseProxy = true;
+        }
+        using var hc = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(30),
+        };
+        hc.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "MuseLauncher-Web/1.0 (subscription)");
+        using var resp = await hc.GetAsync(url);
+        if (!resp.IsSuccessStatusCode)
+            return new SubscriptionParseResult { Error = $"订阅拉取失败：HTTP {(int)resp.StatusCode}" };
+        var text = await resp.Content.ReadAsStringAsync();
+        return SubscriptionParser.Parse(text);
+    }
+    catch (Exception ex)
+    {
+        return new SubscriptionParseResult { Error = "订阅拉取失败：" + ex.Message };
+    }
+}
+
 // ==================== 账号节点预设 / 宏库 / 诊断 / 合并（截图：账号配置、工具区） ====================
 
 app.MapGet("/api/presets/{id:long}", (long id) =>
@@ -553,8 +858,8 @@ app.MapGet("/api/presets/{id:long}", (long id) =>
 app.MapPost("/api/presets/{id:long}", (long id, ProxyNodeReq req) =>
 {
     var address = (req.Address ?? "").Trim();
-    if (!ProxyConfiguration.TryParse(address, out _, out var perr))
-        return (IResult)Results.Json(Ok(false, perr ?? "代理地址格式错误"));
+    if (ValidateProxyAddress(address) is { } perr)
+        return (IResult)Results.Json(Ok(false, perr));
     var p = state.Features.PresetFor(id);
     state.Features.Presets.Save(d =>
     {
@@ -649,7 +954,7 @@ app.MapPost("/api/diagnostics/{id:long}/refresh", async (long id) =>
     var a = state.Accounts.FindById(id);
     if (a is null) return (IResult)Results.Json(Ok(false, "账号不存在"));
     var proxy = state.EffectiveProxy(a);
-    var r = await RunProxyTestAsync(proxy);
+    var r = await RunProxyTestAsync(proxy, core);
     state.Features.AppendDiag(id, new DiagRecord
     {
         Ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
@@ -902,6 +1207,11 @@ public sealed record SettingsReq(
 public sealed record TaskEventReq(long AccountId, string Type, string? ChatUrl, string? Title, string? Summary);
 
 public sealed record ProxyNodeReq(string? Address, string? Remark);
+public sealed record ProxyUriReq(string? Uri);
+public sealed record ProxyApplyReq(string? Uri, string? Name, string? Scope);
+public sealed record ScopeReq(string? Scope);
+public sealed record CoreInstallReq(string? Url);
+public sealed record SubReq(string? Url, string? Name);
 public sealed record ToggleReq(bool Enabled);
 public sealed record ImportPresetsReq(long AccountId);
 public sealed record PresetOptionsReq(bool AutoSync, bool FollowHeartbeat);
