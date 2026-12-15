@@ -2,7 +2,12 @@ const fs = require('fs');
 const vm = require('vm');
 
 async function main() {
-  const html = await (await fetch((process.env.LAUNCHER_BASE || 'http://127.0.0.1:16662') + '/muse/1/')).text();
+  const base = process.env.LAUNCHER_BASE || 'http://127.0.0.1:16662';
+  const login = await fetch(base + '/api/auth/login', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'test-password-123' }) });
+  const cookie = (login.headers.get('set-cookie') || '').split(';')[0];
+  const html = await (await fetch(base + '/muse/1/', { headers: { Cookie: cookie } })).text();
   const m = html.match(/<script data-muse-web-bridge>([\s\S]*?)<\/script>/);
   if (!m) { console.log('FAIL bridge not found'); process.exit(1); }
   const calls = { fetch: [], ws: [], open: [], xhr: [], history: [] };

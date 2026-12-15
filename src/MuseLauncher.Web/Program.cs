@@ -57,6 +57,105 @@ app.Lifetime.ApplicationStopping.Register(() =>
 // 语音/实时聊天连接永远建不起来（此前漏了这一行）。
 app.UseWebSockets();
 
+// 启动器访问鉴权：未登录只能访问登录页与鉴权接口，其余（账号、代理、设置、
+// WebSocket）一律拦截。凭据来自环境变量 MUSEL_ADMIN_USER/MUSEL_ADMIN_PASSWORD，
+// 或首次访问时在登录页设置（哈希存 data/auth.json）。
+var launcherAuth = new LauncherAuth(state.DataRoot);
+app.Use(async (ctx, next) =>
+{
+    var path = ctx.Request.Path.Value ?? "";
+    var isAuthPath = path is "/login" or "/logout"
+        || path.StartsWith("/api/auth/", StringComparison.Ordinal);
+    if (isAuthPath || launcherAuth.IsAuthenticated(ctx))
+    {
+        await next();
+        return;
+    }
+    var wantsHtml = ctx.Request.Headers.Accept.ToString()
+        .Contains("text/html", StringComparison.OrdinalIgnoreCase);
+    if (ctx.Request.Method == "GET" && wantsHtml && !ctx.WebSockets.IsWebSocketRequest)
+    {
+        var ret = Uri.EscapeDataString(path + ctx.Request.QueryString.Value);
+        ctx.Response.Redirect("/login?return=" + ret);
+        return;
+    }
+    ctx.Response.StatusCode = 401;
+    ctx.Response.ContentType = "application/json; charset=utf-8";
+    await ctx.Response.WriteAsync("{\"ok\":false,\"msg\":\"未登录\"}");
+});
+
+app.MapGet("/login", async ctx =>
+{
+    if (launcherAuth.IsAuthenticated(ctx))
+    {
+        ctx.Response.Redirect("/");
+        return;
+    }
+    ctx.Response.ContentType = "text/html; charset=utf-8";
+    ctx.Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+    await ctx.Response.WriteAsync(LoginPageHtml());
+});
+app.MapGet("/logout", ctx =>
+{
+    launcherAuth.RevokeSession(ctx);
+    LauncherAuth.ClearSessionCookie(ctx);
+    ctx.Response.Redirect("/login");
+    return Task.CompletedTask;
+});
+app.MapGet("/api/auth/status", (HttpContext ctx) => Results.Json(new
+{
+    configured = launcherAuth.Configured,
+    authenticated = launcherAuth.IsAuthenticated(ctx),
+    username = launcherAuth.Configured ? launcherAuth.Username : null,
+    envManaged = launcherAuth.EnvManaged,
+}));
+app.MapPost("/api/auth/setup", async (HttpContext ctx) =>
+{
+    var body = await ctx.Request.ReadFromJsonAsync<JsonElement>();
+    var username = body.TryGetProperty("username", out var u) ? u.GetString() ?? "" : "";
+    var password = body.TryGetProperty("password", out var pw) ? pw.GetString() ?? "" : "";
+    var (ok, error) = launcherAuth.Setup(username, password);
+    if (!ok) return Results.Json(Ok(false, error), statusCode: 400);
+    LauncherAuth.SetSessionCookie(ctx, launcherAuth.CreateSession());
+    return Results.Json(Ok(true, "管理员账号已设置"));
+});
+app.MapPost("/api/auth/login", async (HttpContext ctx) =>
+{
+    var ip = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    if (launcherAuth.IsLockedOut(ip))
+        return Results.Json(Ok(false, "失败次数过多，请 5 分钟后再试"), statusCode: 429);
+    if (!launcherAuth.Configured)
+        return Results.Json(Ok(false, "尚未设置管理员账号"), statusCode: 400);
+    var body = await ctx.Request.ReadFromJsonAsync<JsonElement>();
+    var username = body.TryGetProperty("username", out var u) ? u.GetString() ?? "" : "";
+    var password = body.TryGetProperty("password", out var pw) ? pw.GetString() ?? "" : "";
+    if (!launcherAuth.Verify(username, password))
+    {
+        launcherAuth.RecordLoginFailure(ip);
+        app.Logger.LogWarning("launcher-login-failed ip={Ip}", ip);
+        return Results.Json(Ok(false, "账号或密码不正确"), statusCode: 401);
+    }
+    launcherAuth.RecordLoginSuccess(ip);
+    LauncherAuth.SetSessionCookie(ctx, launcherAuth.CreateSession());
+    return Results.Json(Ok(true, "登录成功"));
+});
+app.MapPost("/api/auth/logout", (HttpContext ctx) =>
+{
+    launcherAuth.RevokeSession(ctx);
+    LauncherAuth.ClearSessionCookie(ctx);
+    return Results.Json(Ok(true, "已退出登录"));
+});
+app.MapPost("/api/auth/change-password", async (HttpContext ctx) =>
+{
+    var body = await ctx.Request.ReadFromJsonAsync<JsonElement>();
+    var current = body.TryGetProperty("currentPassword", out var c) ? c.GetString() ?? "" : "";
+    var nextPw = body.TryGetProperty("newPassword", out var n) ? n.GetString() ?? "" : "";
+    var (ok, error) = launcherAuth.ChangePassword(current, nextPw);
+    if (!ok) return Results.Json(Ok(false, error), statusCode: 400);
+    LauncherAuth.SetSessionCookie(ctx, launcherAuth.CreateSession());
+    return Results.Json(Ok(true, "密码已修改"));
+});
+
 // 根路径兜底：站点 iframe 内 JS 直接请求根相对资源/接口（/_next/*、/api/* 等）时，
 // 浏览器会把这些请求发到启动器根路径；按 Referer 中的 /muse/{id}（及 /@/{host}）
 // 归属转回对应账号会话与对应上游域名。
@@ -1488,6 +1587,82 @@ app.MapFallbackToFile("index.html");
 
 app.Run();
 
+static string LoginPageHtml() => """
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muse Launcher · 登录</title>
+<style>
+  *{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;
+  justify-content:center;background:#f5f5f7;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+  .card{background:#fff;border-radius:16px;box-shadow:0 8px 32px rgba(0,0,0,.12);
+  padding:36px 32px;width:min(92vw,360px)}
+  h1{font-size:20px;margin:0 0 6px;color:#1d1d1f}
+  p{color:#86868b;font-size:13px;margin:0 0 22px;line-height:1.6}
+  label{display:block;font-size:13px;color:#424245;margin:14px 0 6px}
+  input{width:100%;padding:11px 12px;border:1px solid #d2d2d7;border-radius:10px;font-size:15px}
+  input:focus{outline:none;border-color:#0071e3;box-shadow:0 0 0 3px rgba(0,113,227,.18)}
+  button{width:100%;margin-top:22px;padding:12px;border:0;border-radius:10px;background:#0071e3;
+  color:#fff;font-size:15px;cursor:pointer}
+  button:disabled{opacity:.55;cursor:default}
+  .err{color:#d70015;font-size:13px;min-height:18px;margin-top:12px}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1 id="title">Muse Launcher</h1>
+  <p id="hint">登录后才能进入操作。</p>
+  <form id="form">
+    <label for="username">账号</label>
+    <input id="username" autocomplete="username" required>
+    <label for="password">密码</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <div id="confirmWrap" style="display:none">
+      <label for="confirm">确认密码</label>
+      <input id="confirm" type="password" autocomplete="new-password">
+    </div>
+    <button id="submit" type="submit">登录</button>
+    <div class="err" id="err"></div>
+  </form>
+</div>
+<script>
+let setupMode=false;
+const $=id=>document.getElementById(id);
+fetch('/api/auth/status').then(r=>r.json()).then(s=>{
+  if(s.authenticated){location.href='/';return;}
+  if(!s.configured){
+    setupMode=true;
+    $('title').textContent='设置管理员账号';
+    $('hint').textContent='首次使用，请设置登录账号和密码（至少 8 位）。设置后访问此链接必须先登录。';
+    $('confirmWrap').style.display='block';
+    $('submit').textContent='设置并进入';
+    $('password').autocomplete='new-password';
+  }else if(s.username){$('username').value=s.username;}
+}).catch(()=>{});
+$('form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  $('err').textContent='';$('submit').disabled=true;
+  const username=$('username').value.trim(),password=$('password').value;
+  if(setupMode&&password!==$('confirm').value){
+    $('err').textContent='两次输入的密码不一致';$('submit').disabled=false;return;
+  }
+  try{
+    const r=await fetch(setupMode?'/api/auth/setup':'/api/auth/login',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({username,password})});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||d.ok===false)throw new Error(d.msg||'登录失败');
+    const ret=new URLSearchParams(location.search).get('return');
+    location.href=(ret&&ret.startsWith('/')&&!ret.startsWith('//'))?ret:'/';
+  }catch(err){$('err').textContent=err.message;$('submit').disabled=false;}
+});
+</script>
+</body>
+</html>
+""";
+
 // ==================== DTO ====================
 
 public sealed record RenameReq(string Name);
@@ -1664,3 +1839,4 @@ except Exception as e:
         catch { return (false, 0); }
     }
 }
+

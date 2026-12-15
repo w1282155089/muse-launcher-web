@@ -20,6 +20,23 @@ def req(method, path, headers=None, data=None):
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers), e.read().decode("utf-8", "replace")
 
+# 鉴权：未登录拦截 -> 首次设置 -> 带会话 Cookie 继续
+s, h, b = req("GET", "/api/accounts")
+check("unauth api 401", s == 401, str(s))
+s, h, b = req("GET", "/", {"Accept": "text/html"})
+check("unauth home redirects login", s in (301, 302) and "/login" in h.get("Location", ""), f"{s} {h.get('Location')}")
+s, h, b = req("POST", "/api/auth/setup", {"Content-Type": "application/json"},
+              json.dumps({"username": "admin", "password": "test-password-123"}).encode())
+check("auth setup ok", s == 200, f"{s} {b[:100]}")
+AUTH_COOKIE = h.get("Set-Cookie", "").split(";")[0]
+check("auth cookie issued", AUTH_COOKIE.startswith("muse_launcher_auth="), AUTH_COOKIE[:40])
+_orig_req = req
+def req(method, path, headers=None, data=None):
+    return _orig_req(method, path, {"Cookie": AUTH_COOKIE, **(headers or {})}, data)
+s, h, b = req("POST", "/api/auth/login", {"Content-Type": "application/json"},
+              json.dumps({"username": "admin", "password": "wrong-password"}).encode())
+check("auth wrong password 401", s == 401, str(s))
+
 # 建账号
 s, h, b = req("POST", "/api/accounts")
 acct = json.loads(b); aid = acct["id"]
