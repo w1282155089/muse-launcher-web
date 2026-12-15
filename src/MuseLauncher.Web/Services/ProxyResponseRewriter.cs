@@ -109,7 +109,7 @@ public static class ProxyResponseRewriter
         var accountPrefix = UpstreamProxy.AccountPrefix(accountId);
         var currentPrefix = UpstreamProxy.PrefixForHost(accountId, currentHost);
         var headInject = $"<base href=\"{currentPrefix}/\">"
-            + "<script data-muse-web-bridge>" + BuildRoutingBridgeScript(accountId, currentHost) + "</script>";
+            + "<script data-muse-web-bridge>" + BuildRoutingBridgeScript(accountId, currentHost, intendedPath) + "</script>";
         // 只匹配真正的 <head> 标签（不能误伤 <header>，否则 DOM 错乱、React 无法水合）
         var headTag = Regex.Match(text, @"<head(?:\s[^>]*)?>", RegexOptions.IgnoreCase);
         text = headTag.Success
@@ -121,7 +121,7 @@ public static class ProxyResponseRewriter
         // 未知路由。必须在水合完成后再 router.replace(真实路径)：水合前改 URL 会造成 RSC/HTML
         // 不一致（React #418），水合后替换则路由正常。真实路径由服务端注入，不再靠猜页面文案。
         if (currentPrefix == accountPrefix)
-            bodyTags += "<script data-muse-route-fix>" + BuildRouteFixScript(intendedPath) + "</script>";
+            bodyTags += "<script data-muse-route-fix>" + BuildRouteFixScript(accountPrefix, intendedPath) + "</script>";
         var scripts = BuildInjectionScripts(inject);
         if (!string.IsNullOrEmpty(scripts))
             bodyTags += "<script data-muse-web-bridge-body>" + scripts + "</script>";
@@ -135,20 +135,31 @@ public static class ProxyResponseRewriter
         return (Encoding.UTF8.GetBytes(text), ct);
     }
 
-    private static string BuildRouteFixScript(string intendedPath)
+    private static string BuildRouteFixScript(string accountPrefix, string intendedPath)
     {
+        var prefixJson = JsonSerializer.Serialize(accountPrefix);
         var pathJson = JsonSerializer.Serialize(string.IsNullOrEmpty(intendedPath) ? "/" : intendedPath);
-        return "(function(){var want=" + pathJson + ";var n=0;var done=false;"
+        // 路由桥在 <head> 最前面已把地址规范化为真实路径（Next 水合/路由看到的是 / 而不是
+        // /muse/{id}/），这里在页面稳定后用原生 replaceState 把代理前缀恢复回去（不触发
+        // Next 路由）；若仍显示 404，再用「规范化 + popstate」逼 App Router 重新匹配，
+        // 最多重试 3 次。window.next.router 是 Pages Router 的 API，App Router 上不存在，
+        // 此前只靠它导致登录后停在「找不到页面」。
+        return "(function(){var P=" + prefixJson + ",want=" + pathJson + ";var n=0,tries=0,done=false;"
+            + "function nativeReplace(url){try{var f=window.__museNativeReplaceState;"
+            + "if(f)f(history.state,'',url);else history.replaceState(history.state,'',url);}catch(e){}}"
+            + "function is404(){var txt=document.body&&document.body.innerText?document.body.innerText:'';"
+            + "return txt.indexOf('找不到页面')>=0||txt.indexOf('Not Found')>=0;}"
             + "var t=setInterval(function(){if(done)return;n++;"
+            + "try{var settled=document.readyState==='complete'&&n>8;"
+            + "if(!settled&&!is404()){if(n>300)clearInterval(t);return;}"
+            + "if(is404()&&tries<3){tries++;"
+            + "nativeReplace(want+location.search+location.hash);"
+            + "try{window.dispatchEvent(new PopStateEvent('popstate',{state:history.state}));}catch(e){}"
             + "try{var r=window.next&&window.next.router;"
-            + "if(r&&typeof r.replace==='function'){"
-            + "if(r.asPath===want||r.pathname===want){done=true;clearInterval(t);return;}"
-            + "var txt=document.body&&document.body.innerText?document.body.innerText:'';"
-            + "var rendered=txt.indexOf('找不到页面')>=0||txt.indexOf('消息')>=0||txt.indexOf('聊天')>=0"
-            + "||txt.indexOf('Not Found')>=0||txt.length>200;"
-            + "var settled=document.readyState==='complete'&&n>10;"
-            + "if(rendered||settled){done=true;clearInterval(t);"
-            + "setTimeout(function(){try{r.replace(want+location.search+location.hash);}catch(e){}},300);}}"
+            + "if(r&&typeof r.replace==='function')r.replace(want+location.search+location.hash);}catch(e){}"
+            + "n=0;return;}"
+            + "done=true;clearInterval(t);"
+            + "if(location.pathname===want)nativeReplace(P+(want==='/'?'/':want)+location.search+location.hash);"
             + "}catch(e){}if(n>300)clearInterval(t);},200);})();";
     }
 
@@ -158,20 +169,46 @@ public static class ProxyResponseRewriter
     /// 或直接逃到真实域名（Cookie 落浏览器、服务端会话接不上）；这里统一改写到本账号前缀下。
     /// 服务端另有基于 Referer 的兜底路由，覆盖无法拦截的请求（动态 script/link/img 等）。
     /// </summary>
-    public static string BuildRoutingBridgeScript(long accountId, string currentHost)
+    public static string BuildRoutingBridgeScript(long accountId, string currentHost, string intendedPath = "/")
     {
         var accountPrefix = UpstreamProxy.AccountPrefix(accountId);
         var currentPrefix = UpstreamProxy.PrefixForHost(accountId, currentHost);
         var script = BridgeScriptTemplate
             .Replace("__ACCOUNT_PREFIX__", JsonSerializer.Serialize(accountPrefix))
             .Replace("__CURRENT_PREFIX__", JsonSerializer.Serialize(currentPrefix))
-            .Replace("__CURRENT_HOST__", JsonSerializer.Serialize(currentHost.ToLowerInvariant()));
+            .Replace("__CURRENT_HOST__", JsonSerializer.Serialize(currentHost.ToLowerInvariant()))
+            .Replace("__INTENDED_PATH__", JsonSerializer.Serialize(string.IsNullOrEmpty(intendedPath) ? "/" : intendedPath));
         return script;
     }
 
     private const string BridgeScriptTemplate = """
 (function(){try{
-var P=__ACCOUNT_PREFIX__,CP=__CURRENT_PREFIX__,CH=__CURRENT_HOST__;
+var P=__ACCOUNT_PREFIX__,CP=__CURRENT_PREFIX__,CH=__CURRENT_HOST__,WANT=__INTENDED_PATH__;
+var nativeReplaceState=history.replaceState.bind(history);
+var nativePushState=history.pushState.bind(history);
+window.__museNativeReplaceState=nativeReplaceState;
+window.__museNativePushState=nativePushState;
+/* Next App Router 按 location.pathname 匹配路由，/muse/{id}/ 会被当未知路由显示
+   「找不到页面」。桥在 <head> 最前面、Next 脚本加载前先把地址规范化为真实路径，
+   页面稳定后再由路由修复脚本恢复代理前缀；popstate（前进/后退）时同样先剥前缀，
+   让 Next 的 popstate 处理读到真实路径。仅主站页面需要，认证域名页面不做。 */
+function stripPrefix(path){
+  if(path===P)return '/';
+  if(path.indexOf(P+'/')===0)return path.slice(P.length)||'/';
+  return null;
+}
+if(CP===P){
+  try{
+    var stripped=stripPrefix(location.pathname);
+    if(stripped!==null&&stripped!==location.pathname)
+      nativeReplaceState(history.state,'',(WANT||stripped)+location.search+location.hash);
+  }catch(e){}
+  window.addEventListener('popstate',function(){try{
+    var s=stripPrefix(location.pathname);
+    if(s!==null&&s!==location.pathname)
+      nativeReplaceState(history.state,'',s+location.search+location.hash);
+  }catch(e){}},true);
+}
 var SUF=['muse.ai','meta.ai','meta.com','facebook.com','facebook.net','fbcdn.net','instagram.com','cdninstagram.com','metaaiusercontent.com','ecto1usercontent.com'];
 var EXACT=['accounts.google.com','appleid.apple.com'];
 var STATIC={'/':1,'/index.html':1,'/style.css':1,'/app.js':1,'/qrcode.min.js':1,'/favicon.ico':1};
@@ -244,11 +281,11 @@ if(navigator.serviceWorker&&navigator.serviceWorker.register){
     if(o&&typeof o.scope==='string')o=Object.assign({},o,{scope:fix(o.scope)});
   }catch(e){}return swr(u,o);};}
 if(window.history){
-  var ps=history.pushState;
+  var ps=nativePushState;
   history.pushState=function(){var a=Array.prototype.slice.call(arguments);
     try{if(a.length>2&&typeof a[2]==='string')a[2]=fix(a[2]);}catch(e){}
     return ps.apply(this,a);};
-  var rs=history.replaceState;
+  var rs=nativeReplaceState;
   history.replaceState=function(){var a=Array.prototype.slice.call(arguments);
     try{if(a.length>2&&typeof a[2]==='string')a[2]=fix(a[2]);}catch(e){}
     return rs.apply(this,a);};
@@ -257,6 +294,11 @@ document.addEventListener('click',function(e){try{
   if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
   var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;
   if(!a||a.hasAttribute('download'))return;
+  var target0=a.getAttribute('target');
+  var hrefUrl=null;try{hrefUrl=new URL(a.href);}catch(e){}
+  /* 主站站内链接交给 Next 做 SPA 导航（history 补丁会把地址写回代理前缀）；
+     整页跳转到代理前缀正是 404 的来源。只有跨域认证链接和新窗口才拦截。 */
+  if(CP===P&&hrefUrl&&hrefUrl.origin===location.origin&&(!target0||target0==='_self'))return;
   var f=fix(a.href);
   if(f===a.href)return;
   e.preventDefault();
@@ -296,7 +338,9 @@ function wrapPostMessage(win){try{
   win.__museProxyPmWrapped=true;
 }catch(e){}}
 function isProxyPage(win){try{var pn=win.location.pathname;
-  return pn===P||pn.indexOf(P+'/')===0;}catch(e){return false;}}
+  if(pn===P||pn.indexOf(P+'/')===0)return true;
+  return !!(win.document&&win.document.querySelector('script[data-muse-web-bridge]'));
+}catch(e){return false;}}
 try{if(window.opener&&window.opener!==window&&isProxyPage(window.opener))
   wrapPostMessage(window.opener);}catch(e){}
 try{if(window.parent&&window.parent!==window&&isProxyPage(window.parent))

@@ -5,15 +5,17 @@ async function main() {
   const html = await (await fetch((process.env.LAUNCHER_BASE || 'http://127.0.0.1:16662') + '/muse/1/')).text();
   const m = html.match(/<script data-muse-web-bridge>([\s\S]*?)<\/script>/);
   if (!m) { console.log('FAIL bridge not found'); process.exit(1); }
-  const calls = { fetch: [], ws: [], open: [], xhr: [] };
+  const calls = { fetch: [], ws: [], open: [], xhr: [], history: [] };
   const listeners = {};
   const sandbox = {
     console, URL, Request, MessageEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init); } },
     location: new URL('http://127.0.0.1:16662/muse/1/home'),
     navigator: { sendBeacon: (u) => { calls.fetch.push('beacon:' + u); return true; } },
     document: { addEventListener: (t, fn) => { listeners[t] = fn; } },
-    history: { pushState: function (s, t, u) { calls.fetch.push('push:' + u); },
-               replaceState: function (s, t, u) { calls.fetch.push('replace:' + u); } },
+    history: { state: null,
+               pushState: function (s, t, u) { calls.history.push('push:' + u); },
+               replaceState: function (s, t, u) { calls.history.push('replace:' + u);
+                 sandbox.location = new URL(u, sandbox.location.href); } },
     fetch: function (input) { calls.fetch.push(typeof input === 'string' ? input : input.url); return Promise.resolve(); },
     XMLHttpRequest: class { open(method, url) { calls.xhr.push(url); } },
     EventSource: class { constructor(url) { calls.fetch.push('es:' + url); } },
@@ -52,7 +54,7 @@ async function main() {
   check('ws auth mapped', calls.ws[1] === 'ws://127.0.0.1:16662/muse/1/@/auth.muse.ai/ws', calls.ws[1]);
 
   sandbox.history.pushState({}, '', '/chat/123');
-  check('history pushState prefixed', calls.fetch.includes('push:/muse/1/chat/123'), JSON.stringify(calls.fetch));
+  check('history pushState prefixed', calls.history.includes('push:/muse/1/chat/123'), JSON.stringify(calls.fetch));
 
   sandbox.open('https://auth.muse.ai/login');
   check('window.open mapped', calls.open[0] === 'http://127.0.0.1:16662/muse/1/@/auth.muse.ai/login', calls.open[0]);
@@ -60,11 +62,18 @@ async function main() {
   const xhr = new sandbox.XMLHttpRequest(); xhr.open('GET', '/api/me');
   check('xhr mapped', calls.xhr[0] === '/muse/1/api/me', calls.xhr[0]);
 
-  // anchor click
+  // 地址规范化：桥加载时把 /muse/1/home 规范化为真实路径（服务端注入的 WANT=/）
+  check('early url normalization', calls.history.includes('replace:/'), JSON.stringify(calls.history));
+
+  // anchor click：跨域认证链接拦截，站内链接交给 Next SPA 导航
   let prevented = false;
   listeners.click({ button: 0, defaultPrevented: false, preventDefault: () => { prevented = true; },
     target: { closest: () => ({ href: 'https://auth.muse.ai/login', hasAttribute: () => false, getAttribute: () => null }) } });
-  check('anchor click intercepted', prevented, '');
+  check('auth anchor click intercepted', prevented, '');
+  let prevented2 = false;
+  listeners.click({ button: 0, defaultPrevented: false, preventDefault: () => { prevented2 = true; },
+    target: { closest: () => ({ href: 'http://127.0.0.1:16662/chat/123', hasAttribute: () => false, getAttribute: () => null }) } });
+  check('in-app anchor left to Next', !prevented2, '');
 
   console.log(fails ? `FAILURES ${fails}` : 'ALL PASS');
   process.exit(fails ? 1 : 0);

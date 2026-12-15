@@ -17,8 +17,16 @@ msg = b"hello-ws"
 mask = os.urandom(4)
 masked = bytes(b ^ mask[i % 4] for i, b in enumerate(msg))
 s.sendall(bytes([0x81, 0x80 | len(msg)]) + mask + masked)
-hdr = s.recv(2)
+hdr = b""
+while len(hdr) < 2:
+    chunk = s.recv(2 - len(hdr))
+    if not chunk: break
+    hdr += chunk
 length = hdr[1] & 0x7F
+if length == 126:
+    ext = b""
+    while len(ext) < 2: ext += s.recv(2 - len(ext))
+    length = int.from_bytes(ext, "big")
 payload = b""
 while len(payload) < length:
     payload += s.recv(length - len(payload))

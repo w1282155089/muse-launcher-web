@@ -25,7 +25,11 @@ def handle(conn):
             payload += conn.recv(length - len(payload))
         msg = bytes(b ^ mask[i % 4] for i, b in enumerate(payload)).decode()
         reply = f"echo:{msg}|cookie:{cookie}|origin:{origin}".encode()
-        conn.sendall(bytes([0x81, len(reply)]) + reply)
+        if len(reply) < 126:
+            frame = bytes([0x81, len(reply)])
+        else:
+            frame = bytes([0x81, 126]) + struct.pack(">H", len(reply))
+        conn.sendall(frame + reply)
     except Exception as e:
         print("ws err", e, flush=True)
     finally:

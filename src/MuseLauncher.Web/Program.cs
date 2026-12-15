@@ -79,6 +79,13 @@ app.Use(async (ctx, next) =>
     var owner = TryGetAccountFromReferer(ctx.Request);
     if (owner is null && LooksLikeSiteResource(ctx.Request, path))
         owner = TryGetAccountFromCookie(ctx.Request);
+    // 地址规范化后 iframe 内页面 URL 是真实路径（/chat/...），普通链接整页导航时
+    // Referer 不再带 /muse/{id}；iframe 导航按账号 Cookie 兜底（启动器自身 API 除外）
+    if (owner is null
+        && ctx.Request.Headers["Sec-Fetch-Mode"].ToString().Equals("navigate", StringComparison.OrdinalIgnoreCase)
+        && ctx.Request.Headers["Sec-Fetch-Dest"].ToString().Equals("iframe", StringComparison.OrdinalIgnoreCase)
+        && !path.StartsWith("/api/", StringComparison.Ordinal))
+        owner = TryGetAccountFromCookie(ctx.Request);
     if (owner is null)
     {
         if (path.StartsWith("/_next/", StringComparison.Ordinal) || path.StartsWith("/images/", StringComparison.Ordinal))
