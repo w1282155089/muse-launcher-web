@@ -34,6 +34,7 @@ builder.Services.AddSingleton<UpdateService>();
 // 内置代理内核由 AppState 持有（依赖 FeatureStores），此处按实例注册便于端点注入
 builder.Services.AddSingleton(sp => sp.GetRequiredService<AppState>().Core);
 builder.Services.AddHostedService<WebDavAutoSyncWorker>();
+builder.Services.AddHostedService<ServerKeepAliveWorker>();
 
 // 任务面板为内存态聚合视图（与原生版一致：运行时汇总，重启后由各账号重新上报）
 var taskBoard = new TaskBoardStore();
