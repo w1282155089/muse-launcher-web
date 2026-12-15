@@ -247,8 +247,14 @@ public sealed class UpdateService
             var log = new StringBuilder();
 
             _logger.LogInformation("update: pulling origin/{Branch}", Branch);
-            var pull = await RunAsync(git, new[] { "-C", repo, "pull", "--ff-only", "origin", Branch }, repo, 180000, ct: ct);
-            log.AppendLine("$ git pull --ff-only origin " + Branch).AppendLine(Trim(pull.Out)).AppendLine(Trim(pull.Err));
+            CmdResult pull = default;
+            for (var attempt = 1; attempt <= 2; attempt++)
+            {
+                pull = await RunAsync(git, new[] { "-C", repo, "pull", "--ff-only", "origin", Branch }, repo, 180000, ct: ct);
+                if (pull.Code == 0) break;
+                if (attempt < 2) await Task.Delay(1200, ct);
+            }
+            log.AppendLine("$ git pull --ff-only origin " + Branch + " (exit=" + pull.Code + ")").AppendLine(Trim(pull.Out)).AppendLine(Trim(pull.Err));
             if (pull.Code != 0)
                 return new UpdateApplyResult(false, "拉取代码失败", "pull", Tail(log.ToString(), 1800), false);
 
@@ -566,6 +572,26 @@ public sealed class UpdateService
         foreach (var a in args) psi.ArgumentList.Add(a);
         psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
         psi.Environment["GIT_PAGER"] = "cat";
+        if (Path.GetFileNameWithoutExtension(file).StartsWith("git", StringComparison.OrdinalIgnoreCase))
+        {
+            // 显式把 Git 自带的 usr\bin 加入 PATH，避免服务进程 PATH 缺失时 git 找不到可用的 ssh，导致 push/pull 静默失败
+            try
+            {
+                var gitDir = Path.GetDirectoryName(file);
+                var gitRoot = gitDir != null ? Directory.GetParent(gitDir)?.FullName : null;
+                if (gitRoot != null)
+                {
+                    var path = psi.Environment["PATH"] ?? Environment.GetEnvironmentVariable("PATH") ?? "";
+                    foreach (var sub in new[] { Path.Combine(gitRoot, "usr", "bin"), Path.Combine(gitRoot, "mingw64", "bin") })
+                    {
+                        if (Directory.Exists(sub) && path.IndexOf(sub, StringComparison.OrdinalIgnoreCase) < 0)
+                            path = sub + Path.PathSeparator + path;
+                    }
+                    psi.Environment["PATH"] = path;
+                }
+            }
+            catch { }
+        }
         if (env != null)
             foreach (var kv in env) psi.Environment[kv.Key] = kv.Value;
 
