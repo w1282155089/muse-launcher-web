@@ -61,8 +61,14 @@ app.Use(async (ctx, next) =>
         return;
     }
     var accountId = TryGetAccountIdFromReferer(ctx.Request);
+    if (accountId is null && LooksLikeSiteResource(ctx.Request, path))
+        accountId = TryGetAccountIdFromCookie(ctx.Request);
     if (accountId is null)
     {
+        if (path.StartsWith("/_next/", StringComparison.Ordinal) || path.StartsWith("/images/", StringComparison.Ordinal))
+            app.Logger.LogWarning("proxy-root-miss path={Path} referer={Referer} dest={Dest} site={Site} mode={Mode}",
+                path, ctx.Request.Headers.Referer.ToString(), ctx.Request.Headers["Sec-Fetch-Dest"].ToString(),
+                ctx.Request.Headers["Sec-Fetch-Site"].ToString(), ctx.Request.Headers["Sec-Fetch-Mode"].ToString());
         await next();
         return;
     }
@@ -1204,11 +1210,28 @@ async Task ProxyToAccountAsync(HttpContext ctx, long id, string targetPath)
         var upstream = await session.SendAsync(new HttpMethod(ctx.Request.Method), targetPath,
             ctx.Request.Body, ctx.Request.Headers, ctx.RequestAborted);
 
+        if (upstream.Headers.TryGetValues("Set-Cookie", out var setCookies))
+        {
+            foreach (var sc in setCookies)
+            {
+                var semi = sc.IndexOf(';');
+                var pair = semi >= 0 ? sc[..semi] : sc;
+                var eq = pair.IndexOf('=');
+                var cname = eq > 0 ? pair[..eq] : pair;
+                var attrs = semi >= 0 ? sc[(semi + 1)..] : "";
+                app.Logger.LogWarning("proxy-set-cookie path={Path} name={Name} len={Len} attrs={Attrs}",
+                    targetPath, cname, eq > 0 ? pair.Length - eq - 1 : 0, attrs);
+            }
+        }
+
         ctx.Response.StatusCode = (int)upstream.StatusCode;
         ProxyResponseRewriter.SanitizeResponseHeaders(upstream, ctx, "/muse/" + id);
 
         var ct = upstream.Content.Headers.ContentType?.ToString();
         var isHtml = ct?.Contains("text/html", StringComparison.OrdinalIgnoreCase) == true;
+        // 记录当前页面所属账号：供根相对资源请求在缺少 /muse/{id} Referer 时（如 CSS 内 url()、preload）兜底归位
+        if (isHtml && ctx.Request.Path.Value?.StartsWith("/muse/", StringComparison.Ordinal) == true)
+            ctx.Response.Headers.Append("Set-Cookie", $"muse_web_acct={id}; Path=/; SameSite=Lax; Max-Age=2592000");
         var inject = new InjectSettings(
             DarkTheme: state.IsDarkTheme,
             AutoApproveLevel: state.AutoApproveLevel,
@@ -1235,6 +1258,27 @@ async Task ProxyToAccountAsync(HttpContext ctx, long id, string targetPath)
         ctx.Response.StatusCode = 502;
         await ctx.Response.WriteAsync("代理请求失败: " + ex.Message);
     }
+}
+
+// 站点 iframe 内根相对资源（/_next/*、/images/* 等）缺少可用 Referer 时的归属兜底：
+// 页面 HTML 响应会写入 muse_web_acct Cookie，仅在明确的站点资源请求上使用，避免误伤启动器自身 API
+static bool LooksLikeSiteResource(HttpRequest req, string path)
+{
+    if (path.StartsWith("/_next/", StringComparison.Ordinal)
+        || path.StartsWith("/images/", StringComparison.Ordinal)
+        || path.StartsWith("/assets/", StringComparison.Ordinal)
+        || path.StartsWith("/static/", StringComparison.Ordinal)
+        || path.StartsWith("/animations/", StringComparison.Ordinal)
+        || path.StartsWith("/fonts/", StringComparison.Ordinal))
+        return true;
+    var dest = req.Headers["Sec-Fetch-Dest"].ToString();
+    return dest is "script" or "style" or "image" or "font" or "worker" or "audio" or "video";
+}
+
+static long? TryGetAccountIdFromCookie(HttpRequest req)
+{
+    if (!req.Cookies.TryGetValue("muse_web_acct", out var v)) return null;
+    return long.TryParse(v, out var id) ? id : null;
 }
 
 // 从同源 Referer（http://host/muse/{id}/...）解析账号 ID；非同源/无 Referer 返回 null
