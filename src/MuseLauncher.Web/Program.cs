@@ -60,6 +60,14 @@ app.Use(async (ctx, next) =>
         await next();
         return;
     }
+    // 启动器自身的静态资源绝不能被账号 Referer 兜底代理：
+    // 站点 iframe 内仍可能带着 /muse/{id} 的 Referer 请求 /style.css 等，
+    // 一旦被代理到 muse.ai 会返回 401，整个页面就会失去样式（裸 HTML）。
+    if (path is "/" or "/index.html" or "/style.css" or "/app.js" or "/qrcode.min.js" or "/favicon.ico")
+    {
+        await next();
+        return;
+    }
     var accountId = TryGetAccountIdFromReferer(ctx.Request);
     if (accountId is null && LooksLikeSiteResource(ctx.Request, path))
         accountId = TryGetAccountIdFromCookie(ctx.Request);
