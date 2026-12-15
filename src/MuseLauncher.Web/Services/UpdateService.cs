@@ -256,7 +256,20 @@ public sealed class UpdateService
             }
             log.AppendLine("$ git pull --ff-only origin " + Branch + " (exit=" + pull.Code + ")").AppendLine(Trim(pull.Out)).AppendLine(Trim(pull.Err));
             if (pull.Code != 0)
+            {
+                try
+                {
+                    var ver = await RunAsync(git, new[] { "--version" }, repo, 8000, ct: ct);
+                    log.AppendLine("diag git=" + git + " ver=" + ver.Code + " " + Trim(ver.Out) + " " + Trim(ver.Err));
+                    var ls = await RunAsync(git, new[] { "-C", repo, "ls-remote", "origin", "refs/heads/" + Branch }, repo, 30000, ct: ct);
+                    log.AppendLine("diag ls-remote=" + ls.Code + " " + Trim(ls.Out) + " " + Trim(ls.Err));
+                    var tr = await RunAsync(git, new[] { "-C", repo, "pull", "--ff-only", "--no-stat", "origin", Branch }, repo, 60000,
+                        new Dictionary<string, string> { ["GIT_TRACE"] = "1" }, ct);
+                    log.AppendLine("diag pull2=" + tr.Code + " " + Trim(tr.Out) + " | " + Trim(tr.Err));
+                }
+                catch { }
                 return new UpdateApplyResult(false, "拉取代码失败", "pull", Tail(log.ToString(), 1800), false);
+            }
 
             var newHead = await RevParseAsync(git, repo, ct);
             if (newHead == null || newHead.Equals(info.CurrentCommit, StringComparison.OrdinalIgnoreCase))
