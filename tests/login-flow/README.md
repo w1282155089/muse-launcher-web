@@ -18,7 +18,7 @@ MUSEL_MUSE_ORIGIN=http://127.0.0.1:18080 \
 MUSEL_UPSTREAM_MAP='auth.muse.ai=http://127.0.0.1:18081,www.facebook.com=http://127.0.0.1:18082,facebook.com=http://127.0.0.1:18082,ws.muse.ai=http://127.0.0.1:18083' \
 dotnet MuseLauncher.Web.dll &
 
-# 3) 测试（登录链 29 项 + 路由桥 15 项 + WebSocket 1 项）
+# 3) 测试（登录链 29 项 + 路由桥 16 项 + WebSocket 1 项）
 LAUNCHER_DATA=/tmp/ml-publish/data python3 tests/login-flow/test-login-flow.py
 node tests/login-flow/test-bridge.js
 python3 tests/login-flow/test-ws.py

@@ -57,6 +57,9 @@ public static class UpstreamProxy
         "cdninstagram.com",
         "metaaiusercontent.com",
         "ecto1usercontent.com",
+        // 聊天实时网关 wss://{vm}.metaaivm.com（页面 __HATCH_GATEWAY_INIT__），
+        // 不代理则浏览器直连失败，页面一直停在「正在预热」
+        "metaaivm.com",
     };
 
     private static readonly string[] AllowedExactHosts =

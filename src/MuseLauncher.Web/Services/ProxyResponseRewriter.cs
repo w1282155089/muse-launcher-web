@@ -209,7 +209,7 @@ if(CP===P){
       nativeReplaceState(history.state,'',s+location.search+location.hash);
   }catch(e){}},true);
 }
-var SUF=['muse.ai','meta.ai','meta.com','facebook.com','facebook.net','fbcdn.net','instagram.com','cdninstagram.com','metaaiusercontent.com','ecto1usercontent.com'];
+var SUF=['muse.ai','meta.ai','meta.com','facebook.com','facebook.net','fbcdn.net','instagram.com','cdninstagram.com','metaaiusercontent.com','ecto1usercontent.com','metaaivm.com'];
 var EXACT=['accounts.google.com','appleid.apple.com'];
 var STATIC={'/':1,'/index.html':1,'/style.css':1,'/app.js':1,'/qrcode.min.js':1,'/favicon.ico':1};
 function allowed(h){h=(h||'').toLowerCase();if(EXACT.indexOf(h)>=0)return true;

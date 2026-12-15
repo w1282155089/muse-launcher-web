@@ -52,6 +52,8 @@ async function main() {
   new sandbox.WebSocket('wss://auth.muse.ai/ws');
   check('ws muse mapped', calls.ws[0] === 'ws://127.0.0.1:16662/muse/1/ws/chat', calls.ws[0]);
   check('ws auth mapped', calls.ws[1] === 'ws://127.0.0.1:16662/muse/1/@/auth.muse.ai/ws', calls.ws[1]);
+  new sandbox.WebSocket('wss://vm-123.metaaivm.com/');
+  check('ws gateway mapped', calls.ws[2] === 'ws://127.0.0.1:16662/muse/1/@/vm-123.metaaivm.com/', calls.ws[2]);
 
   sandbox.history.pushState({}, '', '/chat/123');
   check('history pushState prefixed', calls.history.includes('push:/muse/1/chat/123'), JSON.stringify(calls.fetch));
