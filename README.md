@@ -204,6 +204,19 @@ dotnet publish/MuseLauncher.Web.dll
 
 > 提示：多设备同时写入同一云端文件可能后写覆盖先写；建议一台主力设备开启自动上传，其余设备只拉取。
 
+### 程序更新（本地部署）
+
+侧栏「工具 → 程序更新」可查看当前版本 / 提交与 GitHub 仓库最新提交，并一键更新。
+
+- **检查更新**：读取本地 `git HEAD` 与本仓库 `main` 分支最新提交（优先 `api.github.com`，不可达时回退 `git ls-remote`）进行比对；本地有未提交改动时会提示
+- **立即更新**（仅支持「源码检出 + 从 `publish` 目录运行」的本地部署）：
+  1. `git pull --ff-only origin main` 拉取最新代码
+  2. `dotnet publish src/MuseLauncher.Web -c Release -o publish-next` 构建到临时目录
+  3. 由分离的更新脚本等待旧进程退出后，用新文件覆盖 `publish/`（保留 `data/` 下的账号、Cookie、内核与配置），再重新启动服务
+  4. 页面自动轮询并在服务恢复后刷新
+- **Docker 部署**不支持应用内更新（容器内没有源码与 SDK），请在宿主机重新 `git pull` 后重建镜像
+- 需要本机具备 `git`（仓库已配置可访问远程的凭据，例如 `core.sshCommand`）与 .NET 8 SDK
+
 ### 反向代理（可选，生产建议加 HTTPS）
 
 用 Nginx 把 16661 暴露到 443：

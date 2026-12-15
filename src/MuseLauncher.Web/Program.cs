@@ -7,6 +7,7 @@
 //  上游 MuseLauncher.Core 按 MIT 复用，版权归原作者 seekstars306 所有。
 // ============================================================================
 
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -29,6 +30,7 @@ builder.Services.ConfigureHttpJsonOptions(o =>
 });
 builder.Services.AddSingleton<AppState>();
 builder.Services.AddSingleton<WebDavSyncService>();
+builder.Services.AddSingleton<UpdateService>();
 // 内置代理内核由 AppState 持有（依赖 FeatureStores），此处按实例注册便于端点注入
 builder.Services.AddSingleton(sp => sp.GetRequiredService<AppState>().Core);
 builder.Services.AddHostedService<WebDavAutoSyncWorker>();
@@ -39,6 +41,7 @@ var taskBoard = new TaskBoardStore();
 var app = builder.Build();
 var state = app.Services.GetRequiredService<AppState>();
 var webdav = app.Services.GetRequiredService<WebDavSyncService>();
+var updater = app.Services.GetRequiredService<UpdateService>();
 var core = state.Core;
 
 // 进程退出时收尾代理内核，避免遗留 sing-box 子进程
@@ -67,8 +70,23 @@ app.Use(async (ctx, next) =>
     await ProxyToAccountAsync(ctx, accountId.Value, targetPath);
 });
 
+app.Use(async (ctx, next) =>
+{
+    if (ctx.Request.Path == "/" || ctx.Request.Path.Value?.EndsWith(".html", StringComparison.OrdinalIgnoreCase) == true)
+        ctx.Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+    await next();
+});
 app.UseDefaultFiles();
-app.UseStaticFiles();
+// 前端资源禁止强缓存：升级后浏览器/内嵌预览不会继续跑旧 app.js
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        ctx.Context.Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
+        ctx.Context.Response.Headers["Pragma"] = "no-cache";
+        ctx.Context.Response.Headers["Expires"] = "0";
+    }
+});
 
 static object Ok(bool ok = true, string? msg = null) => new { ok, msg };
 
@@ -220,75 +238,103 @@ app.MapPost("/api/proxy-test", async (ProxyTestReq req) =>
     return Results.Json((object)new
     {
         ok = r.Ok, ms = r.Ms, error = r.Error, protocol = r.Protocol,
-        ip = r.Ip, museReachable = r.MuseReachable, note = r.Note,
+        ip = r.Ip, museReachable = r.MuseReachable, museMs = r.MuseMs, note = r.Note,
     });
 });
 
-// 代理测活核心：通用端点取出口 IP + 单独探测 muse.ai，供多个端点复用
+// 代理测活核心：延迟（优先 gstatic 204，其次 ipify）+ 独立探测 muse.ai，供多个端点复用
 static async Task<ProxyTestResult> RunProxyTestAsync(string? address, ProxyCoreService? core = null)
 {
     if (string.IsNullOrWhiteSpace(address))
         return new ProxyTestResult(false, Error: "代理地址为空（留空即跟随系统网络）");
-    var dial = address.Trim();
-    // vless/vmess 等协议节点：先交由内置内核落地为本地 mixed 地址
-    if (core is not null && ProxyUriParser.IsCoreProtocol(dial))
-    {
-        var (resolved, kerr) = await core.ResolveAsync(dial);
-        if (resolved is null) return new ProxyTestResult(false, Error: kerr ?? "内置代理内核不可用");
-        dial = resolved;
-    }
-    if (!ProxyConfiguration.TryParse(dial, out var cfg, out var err))
-        return new ProxyTestResult(false, Error: err ?? "代理地址格式错误");
+    var raw = address.Trim();
+    var dial = raw;
+    TempCoreLease? lease = null;
     try
     {
+        // vless/vmess 等协议节点：拉起隔离的临时内核实例，不打断当前正在使用的全局代理内核
+        if (core is not null && ProxyUriParser.IsCoreProtocol(dial))
+        {
+            var (l, kerr) = await core.StartIsolatedAsync(dial);
+            if (l is null) return new ProxyTestResult(false, Error: kerr ?? "内置代理内核不可用");
+            lease = l;
+            dial = l.ProxyAddress;
+        }
+        if (!ProxyConfiguration.TryParse(dial, out var cfg, out var err))
+            return new ProxyTestResult(false, Error: err ?? "代理地址格式错误");
+
         await using var bridge = await LoopbackProxyBridge.StartAsync(cfg!);
         var wp = new WebProxy(bridge.Address);
         wp.Credentials = new NetworkCredential(bridge.Username, bridge.Password);
         using var handler = new HttpClientHandler { Proxy = wp, UseProxy = true };
-        using var hc = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
-        var protocol = ProxyUriParser.TryParse(address, out var shown, out _) && shown.Protocol.Length > 0
+        using var hc = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+        var protocol = ProxyUriParser.TryParse(raw, out var shown, out _) && shown.Protocol.Length > 0
             ? shown.Protocol
             : cfg!.Protocol.ToString().ToLowerInvariant();
 
+        // 1) 延迟：优先轻量 204 端点，其次 ipify（同时取出口 IP）
+        long? ms = null;
         string? ip = null;
-        long ms;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        try
+        string? lastErr = null;
+        foreach (var url in new[] { "https://www.gstatic.com/generate_204", "https://api.ipify.org?format=text" })
         {
-            var ipResp = await hc.GetAsync("https://api.ipify.org?format=text", HttpCompletionOption.ResponseContentRead);
-            sw.Stop();
-            ip = (await ipResp.Content.ReadAsStringAsync()).Trim();
-            ms = sw.ElapsedMilliseconds;
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+                var sw = Stopwatch.StartNew();
+                using var resp = await hc.GetAsync(url, HttpCompletionOption.ResponseContentRead, cts.Token);
+                sw.Stop();
+                if (!resp.IsSuccessStatusCode && (int)resp.StatusCode != 204)
+                {
+                    lastErr = $"HTTP {(int)resp.StatusCode}";
+                    continue;
+                }
+                ms = sw.ElapsedMilliseconds;
+                if (url.Contains("ipify"))
+                {
+                    var body = (await resp.Content.ReadAsStringAsync()).Trim();
+                    if (body.Length is > 0 and < 64) ip = body;
+                }
+                break;
+            }
+            catch (Exception ex) { lastErr = ex.Message; }
         }
-        catch
+        if (ms is null)
+            return new ProxyTestResult(false, Protocol: protocol, Error: "节点无法连通（" + (lastErr ?? "超时") + "）");
+
+        // 2) muse.ai 可达性：优先 .NET；Windows Schannel 被 muse.ai 重置时回退 Python(OpenSSL) 探测
+        var (mOk, mMs) = await ProbeMuseAsync(hc);
+        bool museOk; long museMs;
+        if (mOk) { museOk = true; museMs = mMs; }
+        else
         {
-            sw.Restart();
-            var g = await hc.GetAsync("https://www.google.com/generate_204", HttpCompletionOption.ResponseHeadersRead);
-            sw.Stop();
-            ms = sw.ElapsedMilliseconds;
-            if (!g.IsSuccessStatusCode && (int)g.StatusCode != 204)
-                return new ProxyTestResult(false, Ms: ms, Protocol: protocol, Error: $"代理链路异常 (HTTP {(int)g.StatusCode})");
-            bool mr0 = await ProbeMuseAsync(hc);
-            return new ProxyTestResult(true, Ms: ms, Protocol: protocol, MuseReachable: mr0, Note: "出口 IP 端点未响应");
+            var (pOk, pMs) = await MuseProbe.ViaPythonAsync(bridge.Address, bridge.Username, bridge.Password);
+            if (pOk) { museOk = true; museMs = pMs; }
+            else { museOk = false; museMs = mMs; }
         }
-        bool museReachable = await ProbeMuseAsync(hc);
-        return new ProxyTestResult(true, Ms: ms, Protocol: protocol, Ip: ip, MuseReachable: museReachable);
+        return new ProxyTestResult(true, Ms: ms.Value, Protocol: protocol, Ip: ip, MuseReachable: museOk, MuseMs: museMs);
     }
     catch (Exception ex)
     {
         return new ProxyTestResult(false, Error: ex.Message);
     }
+    finally
+    {
+        if (lease is not null) await lease.DisposeAsync();
+    }
 }
 
-static async Task<bool> ProbeMuseAsync(HttpClient hc)
+static async Task<(bool Ok, long Ms)> ProbeMuseAsync(HttpClient hc)
 {
+    var sw = Stopwatch.StartNew();
     try
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(7));
         using var resp = await hc.GetAsync("https://muse.ai/", HttpCompletionOption.ResponseHeadersRead, cts.Token);
-        return resp.IsSuccessStatusCode || (int)resp.StatusCode is >= 300 and < 500;
+        sw.Stop();
+        return (resp.IsSuccessStatusCode || (int)resp.StatusCode is >= 300 and < 500, sw.ElapsedMilliseconds);
     }
-    catch { return false; }
+    catch { return (false, sw.ElapsedMilliseconds); }
 }
 
 static string MaskAddress(string address)
@@ -428,6 +474,23 @@ app.MapPost("/api/webdav/test", async () => Results.Json(await webdav.TestAsync(
 app.MapPost("/api/webdav/push", async () => Results.Json(await webdav.PushAsync()));
 app.MapPost("/api/webdav/pull", async () => Results.Json(await webdav.PullAsync()));
 
+// ==================== 程序更新 ====================
+
+app.MapGet("/api/update/check", async (CancellationToken ct) =>
+    Results.Json(await updater.CheckAsync(ct)));
+
+app.MapGet("/api/update/ping", async (CancellationToken ct) =>
+{
+    var local = await updater.GetLocalAsync(ct);
+    return Results.Json(new { ok = true, version = local.Version, commit = local.Commit });
+});
+
+app.MapPost("/api/update/apply", async (UpdateApplyReq? req, CancellationToken ct) =>
+{
+    var r = await updater.ApplyAsync(req?.Restart ?? true, ct);
+    return Results.Json(new { ok = r.Ok, msg = r.Message, reason = r.Reason, log = r.Log, needRestart = r.NeedRestart });
+});
+
 // ==================== 全局设置 ====================
 
 app.MapGet("/api/settings", () => Results.Json(new
@@ -558,13 +621,14 @@ app.MapPost("/api/proxy-nodes/{id}/test", async (string id) =>
         if (n is null) return;
         n.Status = r.Ok ? "ok" : "fail";
         n.LastMs = r.Ms;
+        n.MuseMs = r.MuseMs;
         n.ExitIp = r.Ip;
         n.MuseReachable = r.MuseReachable;
         n.CheckedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     });
     return Results.Json((object)new
     {
-        ok = r.Ok, ms = r.Ms, ip = r.Ip, protocol = r.Protocol,
+        ok = r.Ok, ms = r.Ms, museMs = r.MuseMs, ip = r.Ip, protocol = r.Protocol,
         museReachable = r.MuseReachable, note = r.Note, error = r.Error,
     });
 });
@@ -699,7 +763,7 @@ app.MapPost("/api/proxy/test", async (ProxyUriReq req) =>
     return Results.Json((object)new
     {
         ok = r.Ok, ms = r.Ms, error = r.Error, protocol = r.Protocol,
-        ip = r.Ip, museReachable = r.MuseReachable, note = r.Note, log = core.TailLog(8),
+        ip = r.Ip, museReachable = r.MuseReachable, museMs = r.MuseMs, note = r.Note, log = core.TailLog(8),
     });
 });
 
@@ -754,6 +818,27 @@ app.MapGet("/api/subscriptions", () => Results.Json(new
         updatedAt = s.UpdatedAt, lastError = s.LastError,
     }),
 }));
+
+// 展开订阅：返回解析后的节点摘要（不返回敏感字段，原始链接原样附带回填/使用）
+app.MapGet("/api/subscriptions/{id}/nodes", (string id) =>
+{
+    var item = state.Features.Subscriptions.Value.Items.FirstOrDefault(s => s.Id == id);
+    if (item is null) return Results.Json(new { ok = false, msg = "订阅不存在", nodes = Array.Empty<object>() });
+    var nodes = item.Nodes.Where(r => !string.IsNullOrWhiteSpace(r)).Select(raw =>
+    {
+        var parsed = ProxyUriParser.TryParse(raw, out var ep, out _);
+        return new
+        {
+            raw,
+            name = parsed ? ep.Display : "",
+            protocol = parsed ? ep.Protocol : "",
+            server = parsed ? ep.Server : "",
+            port = parsed ? ep.Port : 0,
+            summary = parsed ? ep.Summary : "",
+        };
+    }).ToList();
+    return Results.Json(new { ok = true, id = item.Id, count = nodes.Count, nodes });
+});
 
 app.MapPost("/api/subscriptions", async (SubReq req) =>
 {
@@ -1270,6 +1355,7 @@ public sealed record WebDavConfigReq(
     string? Password,
     string? SyncPassword,
     bool? AutoSync);
+public sealed record UpdateApplyReq(bool? Restart);
 
 /// <summary>代理测活结果。用命名参数构造，避免与 record 位置参数混淆。</summary>
 public sealed record ProxyTestResult(
@@ -1279,4 +1365,123 @@ public sealed record ProxyTestResult(
     string? Protocol = null,
     string? Ip = null,
     bool? MuseReachable = null,
-    string? Note = null);
+    string? Note = null,
+    long MuseMs = 0);
+
+/// <summary>
+/// muse.ai 可达性探测（OpenSSL 回退）：
+/// Windows 上 .NET 使用 Schannel，对 muse.ai 的 ClientHello 会被对端重置导致误判；
+/// 这里改由本机 Python(ssl/OpenSSL) 经本地代理桥发起 CONNECT + TLS + HEAD 来得到真实结果。
+/// </summary>
+public static class MuseProbe
+{
+    static string? _python;
+    static bool _probed;
+    static readonly object Lock = new();
+
+    static string? FindPython()
+    {
+        lock (Lock)
+        {
+            if (_probed) return _python;
+            _probed = true;
+            var list = new List<string>();
+            var env = Environment.GetEnvironmentVariable("MUSEL_PYTHON");
+            if (!string.IsNullOrWhiteSpace(env)) list.Add(env.Trim());
+            list.Add("python");
+            list.Add("python3");
+            list.Add("py");
+            foreach (var c in list.Distinct())
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo(c)
+                    {
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    };
+                    psi.ArgumentList.Add("-c");
+                    psi.ArgumentList.Add("print(1)");
+                    using var p = Process.Start(psi);
+                    if (p is null) continue;
+                    var t = p.StandardOutput.ReadToEndAsync();
+                    if (!p.WaitForExit(4000)) { try { p.Kill(true); } catch { } continue; }
+                    if (p.ExitCode == 0) { _python = c; break; }
+                }
+                catch { }
+            }
+            return _python;
+        }
+    }
+
+    public static async Task<(bool Ok, long Ms)> ViaPythonAsync(Uri bridge, string user, string pass)
+    {
+        var py = FindPython();
+        if (py is null) return (false, 0);
+        const string script = """
+import base64,socket,ssl,sys,time
+host,port,user,pwd = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+try:
+    s = socket.create_connection((host, port), timeout=7)
+    auth = base64.b64encode((user+':'+pwd).encode()).decode()
+    s.sendall(('CONNECT muse.ai:443 HTTP/1.1\r\nHost: muse.ai:443\r\nProxy-Authorization: Basic '+auth+'\r\n\r\n').encode())
+    buf = b''
+    while b'\r\n\r\n' not in buf:
+        chunk = s.recv(4096)
+        if not chunk: raise Exception('proxy closed')
+        buf += chunk
+    if b' 200' not in buf.split(b'\r\n')[0]:
+        raise Exception(buf.split(b'\r\n')[0].decode('latin1'))
+    ctx = ssl.create_default_context()
+    t0 = time.perf_counter()
+    tls = ctx.wrap_socket(s, server_hostname='muse.ai')
+    tls.settimeout(7)
+    tls.sendall(b'HEAD / HTTP/1.1\r\nHost: muse.ai\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n')
+    line = b''
+    while b'\r\n' not in line:
+        c = tls.recv(1)
+        if not c: break
+        line += c
+    ms = int((time.perf_counter()-t0)*1000)
+    parts = line.decode('latin1').split()
+    code = int(parts[1]) if len(parts)>1 and parts[1].isdigit() else 0
+    print(('OK' if 200 <= code < 500 else 'FAIL')+' '+str(ms)+' '+str(code))
+except Exception as e:
+    print('FAIL 0 '+str(e).replace('\n',' ')[:160])
+""";
+        try
+        {
+            var psi = new ProcessStartInfo(py)
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add(script);
+            psi.ArgumentList.Add(bridge.Host);
+            psi.ArgumentList.Add(bridge.Port.ToString());
+            psi.ArgumentList.Add(user);
+            psi.ArgumentList.Add(pass);
+            using var p = Process.Start(psi);
+            if (p is null) return (false, 0);
+            var outTask = p.StandardOutput.ReadToEndAsync();
+            var errTask = p.StandardError.ReadToEndAsync();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(14));
+            try { await p.WaitForExitAsync(cts.Token); }
+            catch
+            {
+                try { p.Kill(true); } catch { }
+                return (false, 0);
+            }
+            var txt = (await outTask).Trim();
+            var parts = txt.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2 && parts[0] == "OK" && long.TryParse(parts[1], out var ms)) return (true, ms);
+            return (false, 0);
+        }
+        catch { return (false, 0); }
+    }
+}

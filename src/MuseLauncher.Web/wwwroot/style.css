@@ -165,7 +165,15 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 
 /* ---------- 工具区（全局代理 / 宏库） ---------- */
 .tools{margin:4px 0 12px}
-.tools-title{font-size:12px;color:var(--muted);padding:4px 2px 8px;font-weight:600}
+.tools-title{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  font-size:12px;color:var(--muted);padding:4px 2px 8px;font-weight:600;text-align:left;border-radius:8px;transition:color .15s}
+.tools-title:hover{color:var(--text)}
+.tools-title .chev{width:16px;height:16px;flex:0 0 auto;fill:none;stroke:var(--muted);stroke-width:2;
+  stroke-linecap:round;stroke-linejoin:round;transition:transform .2s}
+.tools.collapsed .tools-title{padding-bottom:4px}
+.tools.collapsed .tools-title .chev{transform:rotate(-90deg)}
+.tools.collapsed .tools-body{display:none}
+.tools-body{display:flex;flex-direction:column}
 .tool-row{width:100%;display:flex;align-items:center;gap:12px;padding:11px 12px;margin-bottom:8px;
   background:var(--surface2);border:1px solid var(--border);border-radius:12px;cursor:pointer;text-align:left;color:var(--text)}
 .tool-row:hover{border-color:var(--blue)}
@@ -176,6 +184,30 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .tool-text b{font-size:14px;font-weight:600}
 .tool-text small{font-size:11px;color:var(--muted)}
 .tool-row .chev{width:18px;height:18px;fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+/* 节点订阅：卡片可展开查看节点列表 */
+.sub-card{padding:0;overflow:hidden}
+.sub-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px;cursor:pointer;
+  user-select:none;border-radius:12px;transition:background .15s}
+.sub-head:hover{background:rgba(127,127,127,.08)}
+.sub-head:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+.sub-head-main{flex:1;min-width:0}
+.sub-chev{width:18px;height:18px;flex:0 0 auto;fill:none;stroke:var(--muted);stroke-width:2;
+  stroke-linecap:round;stroke-linejoin:round;transition:transform .2s}
+.sub-card.expanded .sub-chev{transform:rotate(90deg)}
+.sub-card .node-actions{padding:0 12px 12px;margin-top:0}
+.sub-nodes{margin:0 12px 12px;padding-top:8px;border-top:1px solid var(--border);
+  display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto}
+.sub-node{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:9px;
+  background:rgba(127,127,127,.08);border:1px solid transparent}
+.sub-node:hover{border-color:var(--border)}
+.sub-node-info{flex:1;min-width:0}
+.sub-node-name{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub-node-meta{font-size:11px;color:var(--muted);margin-top:2px;word-break:break-all}
+.sub-node-result{font-size:11px;margin-top:3px;line-height:1.4;word-break:break-all}
+.sub-node-actions{display:flex;gap:4px;flex:0 0 auto}
+.sub-node .mini-btn{flex:0 0 auto;padding:5px 8px;font-size:12px}
+.sub-node .mini-btn:disabled,.sub-card .mini-btn:disabled{opacity:.55;cursor:default;filter:none}
+.t-ok{color:#30d158}.t-fail{color:var(--danger)}.t-pending{color:var(--muted)}
 .drawer-add-row{display:flex;gap:8px;align-items:stretch}
 .drawer-add-row .add-card{flex:1}
 .merge-btn{padding:0 14px;border-radius:12px;border:1px solid var(--blue);color:var(--blue);
@@ -223,6 +255,18 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .webdav-actions .mini-btn{flex:1 1 44%;text-align:center}
 #webdavModal .field{margin-bottom:14px}
 #webdavStatus{margin-top:12px}
+
+/* ---------- 程序更新 ---------- */
+.update-info{display:flex;flex-direction:column;gap:8px;font-size:12px}
+.update-row{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;color:var(--muted);line-height:1.5}
+.update-row>span{flex:0 0 auto}
+.update-row>b{font-weight:600;color:var(--text);text-align:right;word-break:break-word}
+.update-row>b.update-msg{font-weight:500;font-size:12px}
+#updateModal .modal-body{gap:12px}
+#updateModal .modal-foot{justify-content:flex-end}
+#updateModal .btn-primary{min-width:0;padding:11px 20px;border-radius:11px}
+.btn-primary:disabled{opacity:.5;cursor:default;filter:none}
+#updateLog{max-height:180px}
 
 @media(max-width:600px){
   :root{--rail-w:56px}

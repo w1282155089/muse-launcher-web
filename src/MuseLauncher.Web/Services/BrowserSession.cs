@@ -108,16 +108,34 @@ public sealed class BrowserSession : IAsyncDisposable
         Stream? body, IHeaderDictionary requestHeaders, CancellationToken ct)
     {
         EnsureNotDisposed();
-        try
+        var idempotent = body is null && (method == HttpMethod.Get || method == HttpMethod.Head);
+        const int maxAttempts = 3;
+        for (var attempt = 1; ; attempt++)
         {
-            return await SendOnceAsync(method, targetPath, body, requestHeaders, ct);
-        }
-        catch (Exception ex) when (body is null
-            && (method == HttpMethod.Get || method == HttpMethod.Head)
-            && (ex is HttpRequestException || ex is IOException))
-        {
-            // 连接池偶发复用了已被上游关闭的空闲连接；幂等请求重试一次
-            return await SendOnceAsync(method, targetPath, body, requestHeaders, ct);
+            HttpResponseMessage? resp = null;
+            Exception? failure = null;
+            try
+            {
+                resp = await SendOnceAsync(method, targetPath, body, requestHeaders, ct);
+                // 代理链路瞬时故障（502/503/504，常见于并发加载大量 chunk 时上游节点抖动）同样重试
+                if (idempotent && attempt < maxAttempts
+                    && (int)resp.StatusCode is 502 or 503 or 504)
+                {
+                    resp.Dispose();
+                    await Task.Delay(120 * attempt, ct);
+                    continue;
+                }
+                return resp;
+            }
+            catch (Exception ex) when (idempotent
+                && (ex is HttpRequestException || ex is IOException || ex is TaskCanceledException)
+                && !ct.IsCancellationRequested)
+            {
+                // 连接池偶发复用了已被上游关闭的空闲连接；幂等请求重试
+                failure = ex;
+            }
+            if (attempt >= maxAttempts && failure is not null) throw failure;
+            await Task.Delay(120 * attempt, ct);
         }
     }
 
@@ -138,10 +156,17 @@ public sealed class BrowserSession : IAsyncDisposable
                 req.Content.Headers.TryAddWithoutValidation("Content-Encoding", cev.ToString());
         }
 
+        // 仅对顶层页面导航剔除 Fetch Metadata（muse.ai 看到 Sec-Fetch-Mode: navigate 时会把未登录用户
+        // 307 重定向到 auth.muse.ai 的 Meta 跨域登录流程）；XHR/fetch 等子请求保留原样，否则上游会因
+        // 缺少 Sec-Fetch-Site 等 CSRF 校验信息返回 403（例如 /api/auth/native/restart）。
+        var isNavigation = requestHeaders.TryGetValue("Sec-Fetch-Mode", out var sfm)
+                           && sfm.ToString().Equals("navigate", StringComparison.OrdinalIgnoreCase);
+
         // 透传客户端请求头（剔除 hop-by-hop / 主机相关）
         foreach (var h in requestHeaders)
         {
             if (IsHopByHop(h.Key)) continue;
+            if (isNavigation && h.Key.StartsWith("Sec-Fetch-", StringComparison.OrdinalIgnoreCase)) continue;
             if (h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase)) continue;
             if (h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase)) continue; // 用隔离容器
             if (h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) ||

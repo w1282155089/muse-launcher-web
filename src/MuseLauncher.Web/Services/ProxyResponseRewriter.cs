@@ -62,29 +62,16 @@ public static class ProxyResponseRewriter
 
         if (!(isHtml || isCss || isJs)) return (bytes, ct);
 
+        // 非 HTML（JS/CSS/JSON）原样返回：改写源码里的 URL 容易破坏 Next.js 水合/运行时逻辑，
+        // 页面发起的根相对与绝对请求统一交由注入的路由桥 + 服务端 Referer 兜底处理。
+        if (!isHtml) return (bytes, ct);
+
         var text = Encoding.UTF8.GetString(bytes);
 
-        // 重写指向 muse.ai 主站的绝对 URL -> 本账号代理路径（accountPrefix 形如 /muse/{id}）
-        text = text.Replace("https://muse.ai/", accountPrefix + "/");
-        text = text.Replace("http://muse.ai/", accountPrefix + "/");
-
-        if (isHtml)
         {
-            // 改写 HTML 属性中以 / 开头的绝对资源路径（src/href/action），避免绕过代理
-            text = Regex.Replace(text,
-                @"(?<a>\b(?:src|href|action|poster)\s*=\s*)(?<q>['""])/(?<p>[^'""]*)(\k<q>)",
-                m => m.Groups["a"].Value + m.Groups["q"].Value + accountPrefix + "/" + m.Groups["p"].Value + m.Groups["q"].Value,
-                RegexOptions.IgnoreCase);
-
-            // srcset 中以 / 开头的候选地址
-            text = Regex.Replace(text,
-                @"(?<a>\bsrcset\s*=\s*)(?<q>['""])(?<v>[^'""]*)(\k<q>)",
-                m =>
-                {
-                    var v = Regex.Replace(m.Groups["v"].Value, @"(^|,\s*)/(?!/)", "$1" + accountPrefix + "/");
-                    return m.Groups["a"].Value + m.Groups["q"].Value + v + m.Groups["q"].Value;
-                },
-                RegexOptions.IgnoreCase);
+            // 注意：不改写页面 HTML 属性中的 URL，也不在 HTML 文本里替换 muse.ai 绝对地址。
+            // 改写后的 DOM 会与流式 RSC 数据不一致，React 水合失败 → 页面按钮/输入框全部失去交互。
+            // 路由由 <base> + 注入脚本 + 服务端兜底中间件共同完成：相对资源走 base，根相对资源走兜底。
 
             // 移除页面自身的嵌入限制元信息（若有）
             text = Regex.Replace(text, @"<meta[^>]+http-equiv=['""]?X-Frame-Options['""]?[^>]*>", "", RegexOptions.IgnoreCase);
@@ -96,8 +83,10 @@ public static class ProxyResponseRewriter
             // 统一加上 /muse/{id} 前缀，避免落到启动器自身根路径导致脚本/接口 404、按钮无响应
             var bridgeTag = "<script data-muse-web-bridge>" + BuildRoutingBridgeScript(accountPrefix) + "</script>";
             var headInject = baseTag + bridgeTag;
-            if (Regex.IsMatch(text, @"<head[^>]*>", RegexOptions.IgnoreCase))
-                text = Regex.Replace(text, @"<head[^>]*>", m => m.Value + headInject, RegexOptions.IgnoreCase);
+            // 只匹配真正的 <head> 标签（不能误伤 <header>，否则每个 <header> 都会被塞入 base+bridge 导致 DOM 错乱、React 无法水合）
+            var headTag = Regex.Match(text, @"<head(?:\s[^>]*)?>", RegexOptions.IgnoreCase);
+            if (headTag.Success)
+                text = text.Insert(headTag.Index + headTag.Length, headInject);
             else
                 text = headInject + text;
 
@@ -110,14 +99,6 @@ public static class ProxyResponseRewriter
                 else
                     text += tag;
             }
-        }
-        else if (isCss)
-        {
-            // 样式表里 url(/xxx) 形式的根相对资源同样走代理
-            text = Regex.Replace(text,
-                @"url\(\s*(?<q>['""]?)(?<p>/[^/][^)'""]*)(\k<q>)\s*\)",
-                m => "url(" + m.Groups["q"].Value + accountPrefix + m.Groups["p"].Value + m.Groups["q"].Value + ")",
-                RegexOptions.IgnoreCase);
         }
 
         return (Encoding.UTF8.GetBytes(text), ct);
@@ -135,6 +116,8 @@ public static class ProxyResponseRewriter
         return "(function(){try{"
             + "var P=" + pJson + ";"
             + "function fix(u){if(typeof u!=='string'||u.length===0)return u;"
+            + "if(u.indexOf('https://muse.ai')===0)u=u.slice(16)||'/';"
+            + "else if(u.indexOf('http://muse.ai')===0)u=u.slice(15)||'/';"
             + "if(u.charAt(0)!=='/'||u.charAt(1)==='/'||u.charAt(1)==='\\\\')return u;"
             + "if(u===P||u.indexOf(P+'/')===0||u.indexOf(P+'?')===0)return u;"
             + "return P+u;}"

@@ -46,9 +46,13 @@
       </button>
     </header>
     <div class="drawer-sub" id="accountsCount"></div>
-    <!-- 工具区（截图：全局代理 / 宏库） -->
-    <div class="tools">
-      <div class="tools-title" data-i18n="tools">工具</div>
+    <!-- 工具区（可折叠）：全局代理 / 宏库 / 云同步 -->
+    <div id="toolsBox" class="tools">
+      <button id="toolsToggle" class="tools-title" type="button" aria-expanded="true" aria-controls="toolsBody">
+        <span data-i18n="tools">工具</span>
+        <svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+      <div id="toolsBody" class="tools-body">
       <button id="toolGlobalProxy" class="tool-row">
         <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="17" r="2"/></svg></span>
         <span class="tool-text"><b data-i18n="global_proxy">全局代理</b><small id="gproxySummary" data-i18n="gproxy_summary">已关闭 · 各账号用自己的代理 · 点按管理</small></span>
@@ -64,6 +68,12 @@
         <span class="tool-text"><b data-i18n="webdav_sync">云同步</b><small id="webdavSummary" data-i18n="webdav_summary">未配置 · 点按设置 WebDAV</small></span>
         <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
       </button>
+      <button id="toolUpdate" class="tool-row">
+        <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-3-6.7"/><path d="M21 3v6h-6"/></svg></span>
+        <span class="tool-text"><b data-i18n="update_title">程序更新</b><small id="updateSummary" data-i18n="update_summary_default">当前版本 · 点按检查更新</small></span>
+        <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+      </button>
+      </div>
     </div>
     <div class="search-wrap">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
@@ -309,6 +319,26 @@
       </div>
       <footer class="modal-foot">
         <button id="webdavDone" class="btn-primary" data-i18n="done">完成</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- 程序更新弹窗 -->
+  <div id="updateModal" class="modal hidden">
+    <div class="modal-card">
+      <header class="modal-head">
+        <button id="updateBack" class="icon-btn" aria-label="返回"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+        <h2 data-i18n="update_title">程序更新</h2>
+      </header>
+      <div class="modal-body">
+        <small class="hint-block" data-i18n="update_hint">从 GitHub 仓库拉取最新代码并重新构建，完成后自动重启服务。仅本地源码 + publish 目录部署支持一键更新；Docker 部署请重新拉取源码并重建镜像。</small>
+        <div id="updateInfo" class="update-info"><div class="hint-block" data-i18n="update_checking">正在检查更新…</div></div>
+        <div id="updateResult" class="proxy-result"></div>
+        <pre id="updateLog" class="core-log hidden"></pre>
+      </div>
+      <footer class="modal-foot">
+        <button id="updateCheck" class="mini-btn" data-i18n="update_check">检查更新</button>
+        <button id="updateApply" class="btn-primary" data-i18n="update_apply" disabled>立即更新</button>
       </footer>
     </div>
   </div>

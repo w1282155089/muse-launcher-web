@@ -54,6 +54,10 @@ const I18N = {
     gp_subs_hint:'支持 Base64 / 明文链接 / Clash YAML / sing-box JSON；拉取后可导入节点池',
     gp_sub_add:'添加订阅', gp_sub_refresh_all:'全部刷新', gp_sub_none:'暂无订阅',
     gp_sub_nodes:'个节点', gp_sub_refresh:'刷新', gp_sub_import:'导入节点池', gp_sub_need_url:'请填写订阅地址',
+    gp_sub_expand:'点击展开节点列表', gp_sub_collapse:'点击收起节点列表',
+    gp_sub_no_nodes:'该订阅暂无可用节点', gp_sub_use:'使用', gp_sub_loading:'加载节点…',
+    tools_expand:'展开工具', tools_collapse:'收起工具',
+    node_test:'测速', node_testing:'测速中…', node_test_all:'测速全部',
     gp_starting:'正在启动…', gp_applied:'已生效：', gp_via_core:'经内置内核', proxy_empty:'请填写代理或节点链接',
     proxyctl_source:'proxyctl 节点源', proxyctl_hint:'填入 proxyctl 面板地址与密码，一键拉取其节点（可选）',
     save_source:'保存来源', pull_nodes:'拉取节点',
@@ -78,6 +82,23 @@ const I18N = {
     webdav_save:'保存配置', webdav_test:'测试连接', webdav_push:'上传到云盘', webdav_pull:'从云盘同步',
     webdav_saved:'配置已保存', webdav_pull_confirm:'从云盘同步会按名称合并账号并覆盖同名账号的登录态与配置（不会删除本地独有账号）。确定继续？',
     webdav_never:'尚未同步', webdav_device:'本机标识', webdav_last:'最近同步',
+    update_title:'程序更新',
+    update_summary_default:'当前版本 · 点按检查更新',
+    update_summary:(v,c)=>`当前 v${v}${c?' · '+c:''} · 点按检查更新`,
+    update_summary_new:(c)=>`发现新版本${c?' '+c:''} · 点按更新`,
+    update_hint:'从 GitHub 仓库拉取最新代码并重新构建，完成后自动重启服务。仅本地源码 + publish 目录部署支持一键更新；Docker 部署请重新拉取源码并重建镜像。',
+    update_check:'检查更新', update_checking:'正在检查更新…',
+    update_apply:'立即更新', update_applying:'正在拉取并构建（约 1–2 分钟）…',
+    update_current:'当前版本', update_latest:'最新版本', update_msg:'更新说明',
+    update_up_to_date:'已是最新版本', update_available:'发现新版本', update_check_failed:'检查失败',
+    update_dirty_note:'工作区有未提交的本地改动，请先提交或还原后再更新。',
+    update_unsupported_docker:'当前为 Docker 容器部署，不支持应用内更新：请在宿主机重新 git pull 并重建镜像。',
+    update_unsupported_hint:'当前运行目录不是源码仓库的 publish 目录，无法自动更新；请拉取源码后手动执行 dotnet publish。',
+    update_confirm:'确定更新到最新版本？将拉取代码、重新构建并重启服务，期间页面会短暂断开。',
+    update_restarting:'更新完成，服务正在重启…',
+    update_restart_ok:'更新完成，正在刷新页面…',
+    update_restart_timeout:'服务未在预期时间内恢复，请手动重启。',
+    update_failed:'更新失败', update_done:'已完成',
   },
   en: {
     drawer_title:'Muse Accounts', accounts_count_fmt:(n)=>`${n} accounts · isolated`,
@@ -128,6 +149,10 @@ const I18N = {
     gp_subs_hint:'Base64 / plain links / Clash YAML / sing-box JSON; import into the node pool after fetching',
     gp_sub_add:'Add subscription', gp_sub_refresh_all:'Refresh all', gp_sub_none:'No subscriptions',
     gp_sub_nodes:' nodes', gp_sub_refresh:'Refresh', gp_sub_import:'Import', gp_sub_need_url:'Subscription URL required',
+    gp_sub_expand:'Click to expand node list', gp_sub_collapse:'Click to collapse node list',
+    gp_sub_no_nodes:'No usable nodes in this subscription', gp_sub_use:'Use', gp_sub_loading:'Loading nodes…',
+    tools_expand:'Expand tools', tools_collapse:'Collapse tools',
+    node_test:'Test', node_testing:'Testing…', node_test_all:'Test all',
     gp_starting:'Starting…', gp_applied:'Active:', gp_via_core:'via built-in core', proxy_empty:'Enter a proxy or node link',
     proxyctl_source:'proxyctl node source', proxyctl_hint:'Enter proxyctl panel URL and password to pull its nodes (optional)',
     save_source:'Save source', pull_nodes:'Pull nodes',
@@ -152,6 +177,23 @@ const I18N = {
     webdav_save:'Save config', webdav_test:'Test connection', webdav_push:'Upload to cloud', webdav_pull:'Sync from cloud',
     webdav_saved:'Config saved', webdav_pull_confirm:'Syncing from cloud merges accounts by name and overwrites login state/config for matching names (local-only accounts are kept). Continue?',
     webdav_never:'Never synced', webdav_device:'Device ID', webdav_last:'Last sync',
+    update_title:'App update',
+    update_summary_default:'Check for updates',
+    update_summary:(v,c)=>`v${v}${c?' · '+c:''} · tap to check for updates`,
+    update_summary_new:(c)=>`New version${c?' '+c:''} available · tap to update`,
+    update_hint:'Pull the latest code from the GitHub repo, rebuild, then restart the service automatically. One-click update works only for a local source checkout running from the publish directory; for Docker, pull the source and rebuild the image.',
+    update_check:'Check for updates', update_checking:'Checking for updates…',
+    update_apply:'Update now', update_applying:'Pulling and building (about 1–2 min)…',
+    update_current:'Current version', update_latest:'Latest version', update_msg:'Release notes',
+    update_up_to_date:'Up to date', update_available:'New version available', update_check_failed:'Check failed',
+    update_dirty_note:'The working tree has uncommitted changes. Commit or revert them before updating.',
+    update_unsupported_docker:'Running inside Docker; in-app update is not supported. Pull the source and rebuild the image on the host.',
+    update_unsupported_hint:'This directory is not the publish output of a source checkout, so auto-update is unavailable. Pull the source and run dotnet publish manually.',
+    update_confirm:'Update to the latest version? Code will be pulled, rebuilt, and the service restarted; the page will briefly disconnect.',
+    update_restarting:'Update applied, restarting the service…',
+    update_restart_ok:'Update complete, reloading…',
+    update_restart_timeout:'The service did not come back in time. Please restart it manually.',
+    update_failed:'Update failed', update_done:'Done',
   }
 };
 let lang = 'zh';
@@ -160,12 +202,19 @@ function applyI18n(){
   document.documentElement.lang = lang==='en'?'en':'zh-CN';
   $$('[data-i18n]').forEach(el=>el.textContent=t(el.dataset.i18n));
   $$('[data-i18n-ph]').forEach(el=>el.placeholder=t(el.dataset.i18nPh));
+  syncToolsToggle();
+  updateUpdateSummary();
 }
 
 // ---------- state ----------
 let accounts = [], currentId = -1, settings = {}, editingId = null;
 const frames = new Map(); // id -> iframe
 const state = { nodes: [], gproxyEnabled: false, mergeIds: new Set() };
+let toolsCollapsed = localStorage.getItem('muse.toolsCollapsed')==='1';
+const subExpanded = new Set();
+const subCache = new Map(); // 订阅 id -> 节点列表
+const nodeTestResults = new Map(); // `${subId}::${raw}` -> 测速结果
+let updateInfo = null, updateBusy = false;
 
 // ---------- api ----------
 async function api(url, opts={}){
@@ -248,6 +297,19 @@ function ensureFrame(){
 // ---------- drawer ----------
 function openDrawer(){ $('#drawer').classList.remove('hidden'); $('#drawerScrim').classList.remove('hidden'); }
 function closeDrawer(){ $('#drawer').classList.add('hidden'); $('#drawerScrim').classList.add('hidden'); }
+function syncToolsToggle(){
+  const box=$('#toolsBox'), btn=$('#toolsToggle');
+  if(!box||!btn) return;
+  box.classList.toggle('collapsed',toolsCollapsed);
+  btn.setAttribute('aria-expanded',String(!toolsCollapsed));
+  btn.title=t(toolsCollapsed?'tools_expand':'tools_collapse');
+  btn.setAttribute('aria-label',btn.title);
+}
+function toggleTools(){
+  toolsCollapsed=!toolsCollapsed;
+  try{ localStorage.setItem('muse.toolsCollapsed',toolsCollapsed?'1':'0'); }catch(e){}
+  syncToolsToggle();
+}
 
 function renderDrawerList(){
   const list=$('#accountList'); list.innerHTML='';
@@ -398,6 +460,8 @@ async function loadGproxyNodes(){
     card.innerHTML=`<div class="node-addr">${esc(n.address)}${status}</div>
       ${n.remark?`<div class="node-remark">${esc(n.remark)}</div>`:''}${badge}
       ${n.exitIp?`<div class="node-remark">出口 ${esc(n.exitIp)} · ${n.lastMs??'-'}ms</div>`:''}
+      ${n.museReachable===true?`<div class="node-remark t-ok">muse.ai ✓${n.museMs?' '+n.museMs+'ms':''}</div>`
+        :n.museReachable===false?`<div class="node-remark t-fail">muse.ai ✗</div>`:''}
       <div class="node-actions">
         <button class="mini-btn primary" data-a="use">${esc(t('use'))}</button>
         <button class="mini-btn" data-a="edit">${esc(t('edit'))}</button>
@@ -421,7 +485,7 @@ async function nodeAction(n,act,card){
   else if(act==='test'){
     const btn=card.querySelector('[data-a="test"]'); btn.textContent='…';
     const r=await api(`/api/proxy-nodes/${n.id}/test`,{method:'POST'});
-    toast(r.ok?`${t('proxy_ok')} ${r.ms}ms${r.museReachable===false?' · '+t('proxy_muse_bad'):''}`:`${t('proxy_fail')}: ${r.error||''}`);
+    toast(r.ok?`${t('proxy_ok')} ${r.ms}ms${r.museReachable===true?` · muse.ai ✓${r.museMs?' '+r.museMs+'ms':''}`:r.museReachable===false?' · '+t('proxy_muse_bad'):''}`:`${t('proxy_fail')}: ${r.error||''}`);
     await loadGproxyNodes();
   }
   else if(act==='edit'){
@@ -497,7 +561,7 @@ async function testProxyUri(){
   const r=await api('/api/proxy/test',jsonOpts({uri}));
   el.className='proxy-result '+(r.ok?'ok':'err');
   el.textContent=r.ok
-    ? `${t('proxy_ok')} ${r.ms}ms${r.ip?' · '+r.ip:''}${r.museReachable===false?' · '+t('proxy_muse_bad'):''}`
+    ? `${t('proxy_ok')} ${r.ms}ms${r.ip?' · '+r.ip:''}${r.museReachable===true?` · muse.ai ✓${r.museMs?' '+r.museMs+'ms':''}`:r.museReachable===false?' · '+t('proxy_muse_bad'):''}`
     : `${t('proxy_fail')}: ${r.error||''}`;
   await loadProxyCore();
 }
@@ -534,36 +598,152 @@ async function installProxyCore(){
 async function loadSubscriptions(){
   const d=await api('/api/subscriptions'); const list=$('#subList'); list.innerHTML='';
   const items=d.items||[];
+  for(const id of [...subCache.keys()]) if(!items.some(s=>s.id===id)) subCache.delete(id);
+  for(const id of [...subExpanded]) if(!items.some(s=>s.id===id)) subExpanded.delete(id);
   if(!items.length){ list.innerHTML=`<div class="hint-block">${esc(t('gp_sub_none'))}</div>`; return; }
+  const jobs=[];
   items.forEach(s=>{
-    const card=document.createElement('div'); card.className='node-card';
+    const open=subExpanded.has(s.id);
+    const card=document.createElement('div'); card.className='node-card sub-card'+(open?' expanded':'');
     const when=s.updatedAt?new Date(s.updatedAt).toLocaleString():'-';
-    card.innerHTML=`<div class="node-addr">${esc(s.name)} <span class="status-pill ${s.lastError?'fail':'ok'}">${s.count}${esc(t('gp_sub_nodes'))}</span></div>
-      <div class="node-remark">${esc(s.format||'-')} · ${esc(when)}${s.lastError?' · '+esc(s.lastError):''}</div>
+    card.innerHTML=`<div class="sub-head" role="button" tabindex="0" aria-expanded="${open}" title="${esc(t(open?'gp_sub_collapse':'gp_sub_expand'))}">
+        <div class="sub-head-main">
+          <div class="node-addr">${esc(s.name)} <span class="status-pill ${s.lastError?'fail':'ok'}">${s.count}${esc(t('gp_sub_nodes'))}</span></div>
+          <div class="node-remark">${esc(s.format||'-')} · ${esc(when)}${s.lastError?' · '+esc(s.lastError):''}</div>
+        </div>
+        <svg class="sub-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+      </div>
       <div class="node-actions">
         <button class="mini-btn" data-a="refresh">${esc(t('gp_sub_refresh'))}</button>
         <button class="mini-btn primary" data-a="import">${esc(t('gp_sub_import'))}</button>
+        <button class="mini-btn" data-a="testall">${esc(t('node_test_all'))}</button>
         <button class="mini-btn" data-a="del">${esc(t('del'))}</button>
-      </div>`;
-    card.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>subAction(s,b.dataset.a));
+      </div>
+      ${open?`<div class="sub-nodes" data-sub="${esc(s.id)}"><div class="hint-block">${esc(t('gp_sub_loading'))}</div></div>`:''}`;
+    const head=card.querySelector('.sub-head');
+    head.onclick=()=>toggleSub(s.id);
+    head.onkeydown=(e)=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); toggleSub(s.id); } };
+    card.querySelectorAll('[data-a]').forEach(b=>b.onclick=(e)=>{ e.stopPropagation(); subAction(s,b.dataset.a,b); });
     list.appendChild(card);
+    if(open) jobs.push(renderSubNodes(s.id, card.querySelector('.sub-nodes')));
+  });
+  await Promise.all(jobs);
+}
+
+function toggleSub(id){
+  if(subExpanded.has(id)) subExpanded.delete(id); else subExpanded.add(id);
+  loadSubscriptions();
+}
+
+function nodeResultHtml(res){
+  if(!res) return '';
+  if(res.pending) return `<span class="t-pending">${esc(t('node_testing'))}</span>`;
+  if(!res.ok) return `<span class="t-fail" title="${esc(res.error||'')}">${esc(t('proxy_fail'))}${res.error?' · '+esc(res.error):''}</span>`;
+  const muse=res.museReachable
+    ? `<span class="t-ok">muse.ai ✓${res.museMs?' '+res.museMs+'ms':''}</span>`
+    : `<span class="t-fail">muse.ai ✗</span>`;
+  return `<span class="t-ok">${res.ms}ms</span> · ${muse}`;
+}
+
+async function renderSubNodes(id, box){
+  if(!box) return;
+  let data=subCache.get(id);
+  if(!data){
+    try{ data=await api(`/api/subscriptions/${id}/nodes`); subCache.set(id,data); }
+    catch(e){ data={ok:false,nodes:[]}; }
+  }
+  if(!box.isConnected) return;
+  const nodes=data.nodes||[];
+  if(!nodes.length){ box.innerHTML=`<div class="hint-block">${esc(t('gp_sub_no_nodes'))}</div>`; return; }
+  box.innerHTML='';
+  nodes.forEach(n=>{
+    const row=document.createElement('div'); row.className='sub-node';
+    const name=n.name||n.raw||'-';
+    const res=nodeTestResults.get(id+'::'+(n.raw||''));
+    row.innerHTML=`<div class="sub-node-info"><div class="sub-node-name" title="${esc(name)}">${esc(name)}</div>
+      <div class="sub-node-meta">${esc(n.summary||n.protocol||'')}</div>
+      <div class="sub-node-result" data-res>${nodeResultHtml(res)}</div></div>
+      <div class="sub-node-actions">
+        <button class="mini-btn" data-a="test"${res?.pending?' disabled':''}>${esc(t(res?.pending?'node_testing':'node_test'))}</button>
+        <button class="mini-btn" data-a="use">${esc(t('gp_sub_use'))}</button>
+      </div>`;
+    row.querySelector('[data-a="test"]').onclick=(e)=>{ e.stopPropagation(); testSubNode(id,n.raw||'',row); };
+    row.querySelector('[data-a="use"]').onclick=(e)=>{
+      e.stopPropagation();
+      $('#gpUri').value=n.raw||'';
+      $('#gpResult').textContent=''; $('#gpResult').className='proxy-result';
+      applyProxyUri();
+    };
+    box.appendChild(row);
   });
 }
 
-async function subAction(s,act){
+async function testSubNode(subId, raw, row){
+  if(!raw) return;
+  const key=subId+'::'+raw;
+  if(nodeTestResults.get(key)?.pending) return;
+  nodeTestResults.set(key,{pending:true});
+  const resEl=row?.querySelector?.('[data-res]');
+  const btn=row?.querySelector?.('[data-a="test"]');
+  if(resEl) resEl.innerHTML=nodeResultHtml({pending:true});
+  if(btn){ btn.disabled=true; btn.textContent=t('node_testing'); }
+  let res;
+  try{
+    const r=await api('/api/proxy/test',jsonOpts({uri:raw}));
+    res={ok:!!r.ok, ms:r.ms||0, museReachable:r.museReachable, museMs:r.museMs||0,
+      error:r.error||r.msg||'', note:r.note||''};
+  }catch(e){ res={ok:false,error:e.message||String(e)}; }
+  nodeTestResults.set(key,res);
+  if(row?.isConnected){
+    if(resEl) resEl.innerHTML=nodeResultHtml(res);
+    if(btn){ btn.disabled=false; btn.textContent=t('node_test'); }
+  }
+}
+
+async function runAllSubNodeTests(subId, allBtn){
+  const box=document.querySelector(`.sub-nodes[data-sub="${subId}"]`);
+  if(!box) return;
+  const rows=Array.from(box.querySelectorAll('.sub-node'));
+  if(!rows.length) return;
+  const total=rows.length; let done=0, idx=0;
+  if(allBtn){ allBtn.disabled=true; allBtn.textContent=`${t('node_test_all')} 0/${total}`; }
+  const rowsWithRaw=[];
+  const data=subCache.get(subId);
+  const nodes=data?.nodes||[];
+  rows.forEach((row,i)=>{ row._raw=nodes[i]?.raw||''; if(row._raw) rowsWithRaw.push(row); });
+  async function worker(){
+    while(idx<rowsWithRaw.length){
+      const row=rowsWithRaw[idx++];
+      await testSubNode(subId,row._raw,row);
+      done++;
+      if(allBtn && allBtn.isConnected) allBtn.textContent=`${t('node_test_all')} ${done}/${rowsWithRaw.length}`;
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(3,rowsWithRaw.length)},worker));
+  if(allBtn?.isConnected){ allBtn.disabled=false; allBtn.textContent=t('node_test_all'); }
+}
+
+async function subAction(s,act,btn){
   const el=$('#subResult');
   if(act==='refresh'){
     el.className='proxy-result'; el.textContent='…';
     const r=await api(`/api/subscriptions/${s.id}/refresh`,{method:'POST'});
     el.className='proxy-result '+(r.ok?'ok':'err');
     el.textContent=r.msg||`${r.format||''} · ${r.count??0}`;
+    subCache.delete(s.id);
     await loadSubscriptions();
   } else if(act==='import'){
     const r=await api(`/api/subscriptions/${s.id}/import`,{method:'POST'});
     toast(r.msg||'OK'); await loadGproxyNodes();
+  } else if(act==='testall'){
+    if(!subExpanded.has(s.id)){ subExpanded.add(s.id); await loadSubscriptions(); }
+    const box=document.querySelector(`.sub-nodes[data-sub="${s.id}"]`);
+    const cardBtn=box?.closest('.sub-card')?.querySelector('[data-a="testall"]')||btn;
+    await runAllSubNodeTests(s.id,cardBtn);
   } else if(act==='del'){
     if(!confirm(t('confirm_delete')))return;
     await api(`/api/subscriptions/${s.id}`,{method:'DELETE'});
+    subCache.delete(s.id); subExpanded.delete(s.id);
     await loadSubscriptions();
   }
 }
@@ -787,6 +967,124 @@ async function confirmScan(){
   $('#cfgProxy').value=addr; $('#qrModal').classList.add('hidden'); toast(t('saved'));
 }
 
+// ---------- 程序更新 ----------
+const sleepMs=(ms)=>new Promise(r=>setTimeout(r,ms));
+function updateUpdateSummary(){
+  const el=$('#updateSummary'); if(!el) return;
+  if(!updateInfo){ el.textContent=t('update_summary_default'); return; }
+  if(updateInfo.updateAvailable) el.textContent=t('update_summary_new',(updateInfo.latestCommit||'').slice(0,7));
+  else el.textContent=t('update_summary',updateInfo.version||'',(updateInfo.currentCommit||'').slice(0,7));
+}
+function renderUpdateInfo(info){
+  const box=$('#updateInfo'); if(!box) return;
+  if(!info){ box.innerHTML=`<div class="hint-block">${esc(t('update_checking'))}</div>`; return; }
+  const short=(c)=>c?String(c).slice(0,7):'-';
+  const fmt=(d)=>{ if(!d) return '-'; const x=new Date(d); return isNaN(x.getTime())?String(d):x.toLocaleString(); };
+  const cur=`v${esc(info.version||'')} · ${esc(short(info.currentCommit))} · ${esc(fmt(info.currentCommitDate))}`;
+  const pill=info.updateAvailable
+    ? `<span class="status-pill ok">${esc(t('update_available'))}</span>`
+    : (info.ok?`<span class="status-pill unknown">${esc(t('update_up_to_date'))}</span>`:`<span class="status-pill fail">${esc(t('update_check_failed'))}</span>`);
+  let html=`<div class="update-row"><span>${esc(t('update_current'))}${pill}</span><b>${cur}</b></div>`;
+  if(info.latestCommit){
+    html+=`<div class="update-row"><span>${esc(t('update_latest'))}</span><b>${esc(short(info.latestCommit))} · ${esc(fmt(info.latestCommitDate))}</b></div>`;
+    if(info.latestMessage) html+=`<div class="update-row"><span>${esc(t('update_msg'))}</span><b class="update-msg">${esc(info.latestMessage)}</b></div>`;
+  }
+  if(info.dirty) html+=`<div class="proxy-result err">${esc(t('update_dirty_note'))}</div>`;
+  if(!info.canSelfUpdate) html+=`<div class="proxy-result">${esc(t(info.mode==='docker'?'update_unsupported_docker':'update_unsupported_hint'))}</div>`;
+  if(!info.ok && info.error) html+=`<div class="proxy-result err">${esc(info.error)}</div>`;
+  box.innerHTML=html;
+  const apply=$('#updateApply');
+  if(apply && !updateBusy) apply.disabled=!(info.ok && info.updateAvailable && info.canSelfUpdate && !info.dirty);
+}
+async function runUpdateCheck(){
+  if(updateBusy) return;
+  const checkBtn=$('#updateCheck');
+  if(checkBtn) checkBtn.disabled=true;
+  if(!$('#updateModal').classList.contains('hidden')) renderUpdateInfo(null);
+  try{
+    const r=await api('/api/update/check');
+    updateInfo=r;
+    if(!$('#updateModal').classList.contains('hidden')) renderUpdateInfo(r);
+    updateUpdateSummary();
+  }catch(e){
+    updateInfo=null;
+    if(!$('#updateModal').classList.contains('hidden'))
+      $('#updateInfo').innerHTML=`<div class="proxy-result err">${esc(String(e.message||e))}</div>`;
+    updateUpdateSummary();
+  }
+  if(checkBtn) checkBtn.disabled=false;
+}
+function openUpdateModal(){
+  const res=$('#updateResult'); res.textContent=''; res.className='proxy-result';
+  const logEl=$('#updateLog'); logEl.textContent=''; logEl.classList.add('hidden');
+  const apply=$('#updateApply'); apply.disabled=true; apply.textContent=t('update_apply');
+  $('#updateModal').classList.remove('hidden');
+  renderUpdateInfo(updateInfo);
+  apply.disabled=true;
+  updateUpdateSummary();
+  runUpdateCheck();
+}
+function closeUpdateModal(){ $('#updateModal').classList.add('hidden'); }
+async function applyUpdate(){
+  if(updateBusy) return;
+  if(!updateInfo || !updateInfo.updateAvailable){ toast(t('update_up_to_date')); return; }
+  if(!confirm(t('update_confirm'))) return;
+  updateBusy=true;
+  const apply=$('#updateApply'), checkBtn=$('#updateCheck'), res=$('#updateResult'), logEl=$('#updateLog');
+  apply.disabled=true; checkBtn.disabled=true; apply.textContent=t('update_applying');
+  res.className='proxy-result'; res.textContent=t('update_applying');
+  logEl.textContent=''; logEl.classList.add('hidden');
+  try{
+    const r=await api('/api/update/apply',jsonOpts({restart:true}));
+    if(!r.ok){
+      updateBusy=false; apply.textContent=t('update_apply'); checkBtn.disabled=false;
+      const reasons={dirty:'update_dirty_note',docker:'update_unsupported_docker',unsupported:'update_unsupported_hint'};
+      const extra=reasons[r.reason]?t(reasons[r.reason]):'';
+      res.className='proxy-result err';
+      res.textContent=[t('update_failed'),extra||r.msg||''].filter(Boolean).join(' · ')+(extra&&r.msg?' · '+r.msg:'');
+      if(r.log){ logEl.textContent=r.log; logEl.classList.remove('hidden'); }
+      apply.disabled=!(updateInfo && updateInfo.ok && updateInfo.updateAvailable && updateInfo.canSelfUpdate && !updateInfo.dirty);
+      return;
+    }
+    res.className='proxy-result ok'; res.textContent=t('update_restarting');
+    if(!r.needRestart){
+      updateBusy=false; apply.textContent=t('update_apply'); checkBtn.disabled=false;
+      res.textContent=r.msg||t('update_done');
+      await runUpdateCheck();
+      return;
+    }
+    await waitForRestart();
+  }catch(e){
+    updateBusy=false; apply.textContent=t('update_apply'); checkBtn.disabled=false;
+    res.className='proxy-result err'; res.textContent=t('update_failed')+': '+(e.message||e);
+  }
+}
+async function waitForRestart(){
+  const res=$('#updateResult');
+  await sleepMs(3000);
+  const started=Date.now();
+  while(Date.now()-started < 150000){
+    try{
+      const r=await fetch('/api/update/ping',{cache:'no-store'});
+      if(r.ok){
+        const d=await r.json();
+        if(d && d.ok){
+          res.className='proxy-result ok'; res.textContent=t('update_restart_ok');
+          await sleepMs(700);
+          location.reload();
+          return;
+        }
+      }
+    }catch(e){ /* 服务重启期间连接失败属预期 */ }
+    await sleepMs(1500);
+  }
+  res.className='proxy-result err'; res.textContent=t('update_restart_timeout');
+  updateBusy=false;
+  const apply=$('#updateApply');
+  if(apply){ apply.textContent=t('update_apply'); apply.disabled=false; }
+  const checkBtn=$('#updateCheck'); if(checkBtn) checkBtn.disabled=false;
+}
+
 // ---------- events ----------
 $('#menuBtn').onclick=openDrawer;
 $('#drawerClose').onclick=closeDrawer;
@@ -813,9 +1111,15 @@ $('#diagClear').onclick=async()=>{await api(`/api/diagnostics/${editingId}`,{met
 $('#qrBack').onclick=()=>$('#qrModal').classList.add('hidden');
 $('#qrScanConfirm').onclick=confirmScan;
 // 工具区
+$('#toolsToggle').onclick=toggleTools;
 $('#toolGlobalProxy').onclick=openGproxyModal;
 $('#toolMacros').onclick=openMacroModal;
 $('#toolWebdav').onclick=openWebdavModal;
+$('#toolUpdate').onclick=openUpdateModal;
+// 程序更新弹窗
+$('#updateBack').onclick=closeUpdateModal;
+$('#updateCheck').onclick=()=>runUpdateCheck();
+$('#updateApply').onclick=applyUpdate;
 $('#mergeBtn').onclick=openMergeModal;
 // WebDAV 云同步弹窗
 $('#webdavBack').onclick=closeWebdavModal;
@@ -875,4 +1179,6 @@ setInterval(async()=>{
   if(!$('#presetHeartbeat').classList.contains('on')) return;
   try{ await api(`/api/diagnostics/${editingId}/refresh`,{method:'POST'}); await loadDiagnostics(editingId); }catch(e){}
 },5000);
+syncToolsToggle();
+setTimeout(()=>{ runUpdateCheck().catch(()=>{}); }, 1500);
 loadAll().catch(e=>toast('加载失败: '+e.message));

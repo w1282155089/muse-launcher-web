@@ -59,6 +59,7 @@ public sealed class ProxyNode
     public bool InUse { get; set; }
     public string Status { get; set; } = "unknown"; // ok / fail / unknown
     public long? LastMs { get; set; }
+    public long? MuseMs { get; set; }
     public string? ExitIp { get; set; }
     public bool? MuseReachable { get; set; }
     public long? CheckedAt { get; set; }

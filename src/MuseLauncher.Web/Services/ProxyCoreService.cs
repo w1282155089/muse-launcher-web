@@ -75,6 +75,7 @@ public sealed class ProxyCoreService : IAsyncDisposable
     int _runningPort;
     string? _version;
     readonly List<string> _tail = new();
+    string _lastDownloadUrl = "";
 
     public ProxyCoreService(FeatureStores stores)
     {
@@ -127,9 +128,26 @@ public sealed class ProxyCoreService : IAsyncDisposable
         {
             if (string.IsNullOrWhiteSpace(url)) return (false, "下载地址为空");
             var tmp = Path.Combine(_binDir, "download.tmp");
-            await using (var fs = File.Create(tmp))
-            await using (var stream = await _http.GetStreamAsync(url, ct))
-                await stream.CopyToAsync(fs, ct);
+            // 直链失败或不可达时依次尝试 GitHub 镜像前缀
+            var candidates = BuildDownloadCandidates(url);
+            Exception? lastErr = null;
+            var downloaded = false;
+            foreach (var cand in candidates)
+            {
+                try
+                {
+                    using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    cts.CancelAfter(TimeSpan.FromSeconds(90));
+                    await using (var fs = File.Create(tmp))
+                    await using (var stream = await _http.GetStreamAsync(cand, cts.Token))
+                        await stream.CopyToAsync(fs, cts.Token);
+                    downloaded = new FileInfo(tmp).Length > 1024;
+                    if (downloaded) { _lastDownloadUrl = cand; break; }
+                }
+                catch (Exception ex) { lastErr = ex; }
+            }
+            if (!downloaded)
+                return (false, "下载失败：" + (lastErr?.Message ?? "所有镜像均不可用"));
 
             var lower = url.ToLowerInvariant();
             var isZip = lower.EndsWith(".zip");
@@ -208,6 +226,31 @@ public sealed class ProxyCoreService : IAsyncDisposable
         catch { return null; }
     }
 
+    static readonly string[] GitHubMirrorPrefixes =
+    {
+        "https://gh-proxy.com/",
+        "https://ghproxy.net/",
+        "https://ghfast.top/",
+    };
+
+    /// <summary>
+    /// 组装下载候选地址：GitHub 链接优先走镜像前缀（国内直连 GitHub 常被阻断），最后才回退原始直连。
+    /// </summary>
+    static List<string> BuildDownloadCandidates(string url)
+    {
+        var list = new List<string>();
+        var isGithub = Uri.TryCreate(url, UriKind.Absolute, out var u)
+                       && (u.Host.EndsWith("github.com", StringComparison.OrdinalIgnoreCase)
+                           || u.Host.EndsWith("githubusercontent.com", StringComparison.OrdinalIgnoreCase));
+        if (isGithub)
+        {
+            foreach (var p in GitHubMirrorPrefixes)
+                list.Add(p + url);
+        }
+        list.Add(url);
+        return list;
+    }
+
     static void TryChmod(string path)
     {
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
@@ -273,6 +316,87 @@ public sealed class ProxyCoreService : IAsyncDisposable
     }
 
     // ---------- 启动 / 停止 ----------
+
+    /// <summary>
+    /// 为“测试单个节点”拉起一个隔离的内核实例：随机本地端口 + 独立临时配置，
+    /// 不影响当前正在使用的全局代理内核。调用方用完后必须 DisposeAsync。
+    /// </summary>
+    public async Task<(TempCoreLease? Lease, string? Error)> StartIsolatedAsync(string? uri)
+    {
+        var raw = (uri ?? "").Trim();
+        if (raw.Length == 0) return (null, "节点为空");
+        if (!ProxyUriParser.TryParse(raw, out var ep, out var err))
+            return (null, err ?? "节点解析失败");
+        if (!ep.RequiresCore) return (null, "该协议无需内核");
+
+        var bin = FindBinary();
+        if (bin is null)
+            return (null, "未找到 sing-box 内核：请先在“代理内核”处安装，或把可执行文件放到 data/bin/ 或设置环境变量 MUSEL_SINGBOX");
+        int port;
+        try
+        {
+            var l = new TcpListener(System.Net.IPAddress.Loopback, 0);
+            l.Start();
+            port = ((System.Net.IPEndPoint)l.LocalEndpoint).Port;
+            l.Stop();
+        }
+        catch (Exception ex) { return (null, "分配本地端口失败：" + ex.Message); }
+
+        JsonObject cfgJson;
+        try { cfgJson = SingBoxConfigBuilder.BuildConfig(ep, port); }
+        catch (Exception ex) { return (null, ex.Message); }
+
+        var cfgPath = Path.Combine(_dataRoot, $"singbox-test-{port}.json");
+        try
+        {
+            File.WriteAllText(cfgPath, cfgJson.ToJsonString(new JsonSerializerOptions { WriteIndented = false }), Utf8NoBom);
+        }
+        catch (Exception ex) { return (null, "写入测试配置失败：" + ex.Message); }
+
+        var stderr = new StringBuilder();
+        var psi = new ProcessStartInfo(bin)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = _dataRoot,
+        };
+        psi.ArgumentList.Add("run");
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(cfgPath);
+        var proc = new Process { StartInfo = psi };
+        proc.OutputDataReceived += (_, _) => { };
+        proc.ErrorDataReceived += (_, e) =>
+        {
+            if (e.Data is null) return;
+            lock (stderr) { if (stderr.Length < 1500) stderr.AppendLine(e.Data); }
+        };
+        try
+        {
+            proc.Start();
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
+            var ready = await WaitPortAsync(port, TimeSpan.FromSeconds(10), proc);
+            if (!ready)
+            {
+                string tail;
+                lock (stderr) tail = stderr.ToString().Trim();
+                try { if (!proc.HasExited) proc.Kill(true); } catch { }
+                try { proc.Dispose(); } catch { }
+                try { File.Delete(cfgPath); } catch { }
+                return (null, "测试内核启动失败" + (tail.Length > 0 ? "：" + tail : "（端口未就绪）"));
+            }
+            return (new TempCoreLease(proc, port, cfgPath), null);
+        }
+        catch (Exception ex)
+        {
+            try { if (!proc.HasExited) proc.Kill(true); } catch { }
+            try { proc.Dispose(); } catch { }
+            try { File.Delete(cfgPath); } catch { }
+            return (null, "测试内核启动失败：" + ex.Message);
+        }
+    }
 
     /// <summary>确保内核按指定节点运行；返回可用的本地 socks5 地址。</summary>
     public async Task<CoreStartResult> EnsureAsync(string uri, int? portOverride = null)
@@ -483,5 +607,36 @@ public sealed class ProxyCoreService : IAsyncDisposable
         StopInternal();
         _http.Dispose();
         await Task.CompletedTask;
+    }
+}
+
+/// <summary>测试单节点用的临时内核实例；Dispose 时结束进程并清理临时配置。</summary>
+public sealed class TempCoreLease : IAsyncDisposable
+{
+    readonly Process _proc;
+    readonly string _configPath;
+    public int Port { get; }
+    public string ProxyAddress => $"socks5://127.0.0.1:{Port}";
+
+    internal TempCoreLease(Process proc, int port, string configPath)
+    {
+        _proc = proc;
+        Port = port;
+        _configPath = configPath;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (!_proc.HasExited)
+            {
+                _proc.Kill(entireProcessTree: true);
+                await _proc.WaitForExitAsync();
+            }
+        }
+        catch { }
+        try { _proc.Dispose(); } catch { }
+        try { if (File.Exists(_configPath)) File.Delete(_configPath); } catch { }
     }
 }
