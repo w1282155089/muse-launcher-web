@@ -488,7 +488,7 @@ app.MapGet("/api/update/ping", async (CancellationToken ct) =>
 app.MapPost("/api/update/apply", async (UpdateApplyReq? req, CancellationToken ct) =>
 {
     var r = await updater.ApplyAsync(req?.Restart ?? true, ct);
-    return Results.Json(new { ok = r.Ok, msg = r.Message, reason = r.Reason, log = r.Log, needRestart = r.NeedRestart });
+    return Results.Json(new { ok = r.Ok, msg = r.Message, reason = r.Reason, log = r.Log, needRestart = r.NeedRestart, targetCommit = r.TargetCommit });
 });
 
 // ==================== 全局设置 ====================

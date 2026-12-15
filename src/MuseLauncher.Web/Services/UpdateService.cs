@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 
@@ -22,7 +23,7 @@ public sealed record UpdateCheckResult(
 
 public sealed record UpdateLocalInfo(string Version, string? Commit, string? CommitDate);
 
-public sealed record UpdateApplyResult(bool Ok, string Message, string? Reason, string? Log, bool NeedRestart);
+public sealed record UpdateApplyResult(bool Ok, string Message, string? Reason, string? Log, bool NeedRestart, string? TargetCommit = null);
 
 /// <summary>
 /// 程序自更新：检查 GitHub 最新提交 → git pull → dotnet publish 到临时目录 →
@@ -49,53 +50,70 @@ public sealed class UpdateService
         _api.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/vnd.github+json");
     }
 
-    static string CurrentVersion() =>
-        typeof(UpdateService).Assembly.GetName().Version?.ToString(3) ?? "1.0.0";
+    /// <summary>
+    /// 读取「正在运行的二进制」的版本与构建时提交：
+    /// 发布时会由 SDK 写入 InformationalVersion 形如 1.0.1+828ef3e…，
+    /// 用它而不是仓库 HEAD，才能准确反映当前运行的是哪次构建。
+    /// </summary>
+    static (string version, string? commit) BuildIdentity()
+    {
+        var asm = typeof(UpdateService).Assembly;
+        var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
+        var plus = info.IndexOf('+');
+        var ver = (plus >= 0 ? info[..plus] : info).Trim();
+        var commit = plus >= 0 ? info[(plus + 1)..].Trim() : null;
+        if (string.IsNullOrEmpty(ver)) ver = asm.GetName().Version?.ToString(3) ?? "1.0.0";
+        if (!string.IsNullOrEmpty(commit) && (commit.Length < 7 || commit.Contains('.'))) commit = null;
+        return (ver, commit);
+    }
+
+    static string CurrentVersion() => BuildIdentity().version;
 
     // ==================== 检查更新 ====================
 
     public async Task<UpdateLocalInfo> GetLocalAsync(CancellationToken ct = default)
     {
+        var (version, builtCommit) = BuildIdentity();
         var repo = FindRepoRoot();
         var git = ResolveGit();
-        string? head = null, date = null;
-        if (repo != null && git != null)
+        string? commit = builtCommit, date = null;
+        if (commit == null && repo != null && git != null)
+            commit = await RevParseAsync(git, repo, ct);
+        if (commit != null && repo != null && git != null)
         {
-            head = await RevParseAsync(git, repo, ct);
-            if (head != null)
-            {
-                var show = await RunAsync(git, new[] { "-C", repo, "show", "-s", "--format=%cI", "HEAD" }, repo, 6000, ct: ct);
-                if (show.Code == 0) date = show.Out.Trim();
-            }
+            var show = await RunAsync(git, new[] { "-C", repo, "show", "-s", "--format=%cI", commit }, repo, 6000, ct: ct);
+            if (show.Code == 0) date = show.Out.Trim();
         }
-        return new UpdateLocalInfo(CurrentVersion(), head, date);
+        return new UpdateLocalInfo(version, commit, date);
     }
 
     public async Task<UpdateCheckResult> CheckAsync(CancellationToken ct = default)
     {
-        var version = CurrentVersion();
+        var (version, builtCommit) = BuildIdentity();
         var repo = FindRepoRoot();
         var mode = DetectMode(repo);
         var git = ResolveGit();
         var dotnet = ResolveDotnet();
         var canSelf = repo != null && mode == "local" && CanPublishToBaseDir() && git != null && dotnet != null;
 
-        string? head = null, headDate = null, headMsg = null;
+        var repoHead = repo != null && git != null ? await RevParseAsync(git, repo, ct) : null;
+        // 当前提交优先取二进制构建时的提交（避免仓库被手动 pull 后与实际运行版本不一致）
+        var head = builtCommit ?? repoHead;
+        string? headDate = null, headMsg = null;
         var dirty = false;
         if (repo != null && git != null)
         {
-            head = await RevParseAsync(git, repo, ct);
+            var st = await RunAsync(git, new[] { "-C", repo, "status", "--porcelain", "--untracked-files=no" }, repo, 8000, ct: ct);
+            dirty = st.Code == 0 && st.Out.Trim().Length > 0;
             if (head != null)
             {
-                var show = await RunAsync(git, new[] { "-C", repo, "show", "-s", "--format=%cI%x1f%s", "HEAD" }, repo, 8000, ct: ct);
+                var show = await RunAsync(git, new[] { "-C", repo, "show", "-s", "--format=%cI%x1f%s", head }, repo, 8000, ct: ct);
                 if (show.Code == 0)
                 {
                     var parts = show.Out.Trim().Split('\x1f', 2);
                     headDate = parts.Length > 0 && parts[0].Length > 0 ? parts[0] : null;
                     headMsg = parts.Length > 1 ? parts[1] : null;
                 }
-                var st = await RunAsync(git, new[] { "-C", repo, "status", "--porcelain", "--untracked-files=no" }, repo, 8000, ct: ct);
-                dirty = st.Code == 0 && st.Out.Trim().Length > 0;
             }
         }
 
@@ -130,10 +148,10 @@ public sealed class UpdateService
         var updateAvailable = false;
         if (latestSha != null && head != null && !latestSha.Equals(head, StringComparison.OrdinalIgnoreCase))
         {
-            if (git != null && repo != null)
+            if (git != null && repo != null && await CommitExistsAsync(git, repo, head, ct))
             {
-                // 远程提交已是本地 HEAD 的祖先 → 本地领先，不算可更新
-                var anc = await RunAsync(git, new[] { "-C", repo, "merge-base", "--is-ancestor", latestSha, "HEAD" }, repo, 8000, ct: ct);
+                // 远程提交已是当前运行版本的祖先 → 本地领先，不算可更新
+                var anc = await RunAsync(git, new[] { "-C", repo, "merge-base", "--is-ancestor", latestSha, head }, repo, 8000, ct: ct);
                 updateAvailable = anc.Code != 0;
             }
             else
@@ -146,6 +164,12 @@ public sealed class UpdateService
             latestSha != null, version, head, headDate, headMsg,
             latestSha, latestDate, latestMsg,
             updateAvailable, canSelf, mode, dirty, error);
+    }
+
+    async Task<bool> CommitExistsAsync(string git, string repo, string sha, CancellationToken ct)
+    {
+        var r = await RunAsync(git, new[] { "-C", repo, "cat-file", "-e", sha + "^{commit}" }, repo, 6000, ct: ct);
+        return r.Code == 0;
     }
 
     async Task<(string? sha, string? date, string? msg)> FetchLatestFromApiAsync(CancellationToken ct)
@@ -274,7 +298,7 @@ public sealed class UpdateService
                 try { _lifetime.StopApplication(); } catch { }
             });
 
-            return new UpdateApplyResult(true, "更新已就绪，服务即将重启", null, Tail(log.ToString(), 1000), true);
+            return new UpdateApplyResult(true, "更新已就绪，服务即将重启", null, Tail(log.ToString(), 1000), true, newHead);
         }
         finally
         {
@@ -288,29 +312,47 @@ public sealed class UpdateService
     {
         var (exe, args) = BuildRestartCommand(target);
         var scriptPath = Path.Combine(Path.GetTempPath(), $"muse-update-{oldPid}.ps1");
+        var logPath = Path.Combine(target, "data", "logs", "update.log");
         var sb = new StringBuilder();
         sb.AppendLine("$ErrorActionPreference = 'SilentlyContinue'");
+        sb.AppendLine($"$log = {PsQuote(logPath)}");
+        sb.AppendLine("New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null");
+        sb.AppendLine("function Write-Log($m) { \"$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $m\" | Out-File -FilePath $log -Append -Encoding utf8 }");
+        sb.AppendLine($"Write-Log '=== updater start oldPid={oldPid} ==='");
         sb.AppendLine($"$oldPid = {oldPid}");
         sb.AppendLine("$deadline = (Get-Date).AddSeconds(120)");
         sb.AppendLine("while ((Get-Process -Id $oldPid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 400 }");
+        sb.AppendLine("Write-Log ('old process exited=' + (-not [bool](Get-Process -Id $oldPid -ErrorAction SilentlyContinue)))");
         sb.AppendLine("Start-Sleep -Milliseconds 400");
         sb.AppendLine($"$stage = {PsQuote(stage)}");
         sb.AppendLine($"$target = {PsQuote(target)}");
         // /E 覆盖同名文件，不使用 /MIR 或 /PURGE，保留运行目录里的 data（账号、Cookie、内核等）
-        sb.AppendLine("robocopy $stage $target /E /NFL /NDL /NJH /NJS /NP /R:8 /W:1 | Out-Null");
-        sb.AppendLine("if (-not (Test-Path (Join-Path $target 'MuseLauncher.Web.dll'))) { exit 1 }");
+        sb.AppendLine("& robocopy $stage $target /E /NFL /NDL /NJH /NJS /NP /R:8 /W:1 | Out-Null");
+        sb.AppendLine("Write-Log ('robocopy exit=' + $LASTEXITCODE)");
+        sb.AppendLine("$srcDll = Join-Path $stage 'MuseLauncher.Web.dll'");
+        sb.AppendLine("$dstDll = Join-Path $target 'MuseLauncher.Web.dll'");
+        sb.AppendLine("$ok = (Test-Path $dstDll) -and ((Get-FileHash $srcDll).Hash -eq (Get-FileHash $dstDll).Hash)");
+        sb.AppendLine("if (-not $ok) {");
+        sb.AppendLine("  Write-Log 'hash mismatch after robocopy, retry Copy-Item'");
+        sb.AppendLine("  Copy-Item -Path $srcDll -Destination $dstDll -Force");
+        sb.AppendLine("  $ok = (Get-FileHash $srcDll).Hash -eq (Get-FileHash $dstDll).Hash");
+        sb.AppendLine("  Write-Log ('retry ok=' + $ok)");
+        sb.AppendLine("}");
+        sb.AppendLine("Write-Log ('copy ok=' + $ok + ' dllVersion=' + (Get-Item $dstDll).VersionInfo.FileVersion)");
         sb.AppendLine($"$exe = {PsQuote(exe)}");
-        if (!string.IsNullOrEmpty(args))
-        {
-            sb.AppendLine($"$restartArgs = {PsQuote(args)}");
-            sb.AppendLine("Start-Process -FilePath $exe -ArgumentList $restartArgs -WorkingDirectory $target -WindowStyle Hidden");
-        }
-        else
-        {
-            sb.AppendLine("Start-Process -FilePath $exe -WorkingDirectory $target -WindowStyle Hidden");
-        }
-        sb.AppendLine("Start-Sleep -Milliseconds 1500");
-        sb.AppendLine("Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue");
+        if (!string.IsNullOrEmpty(args)) sb.AppendLine($"$restartArgs = {PsQuote(args)}"); else sb.AppendLine("$restartArgs = ''");
+        // 用 ProcessStartInfo + UseShellExecute=false 直接 CreateProcess，避免 ShellExecute 在无交互会话下启动失败
+        sb.AppendLine("$psi = New-Object System.Diagnostics.ProcessStartInfo");
+        sb.AppendLine("$psi.FileName = $exe");
+        sb.AppendLine("$psi.Arguments = $restartArgs");
+        sb.AppendLine("$psi.WorkingDirectory = $target");
+        sb.AppendLine("$psi.UseShellExecute = $false");
+        sb.AppendLine("$psi.CreateNoWindow = $true");
+        sb.AppendLine("$pr = $null");
+        sb.AppendLine("try { $pr = [System.Diagnostics.Process]::Start($psi); Write-Log ('started pid=' + $pr.Id) } catch { Write-Log ('start failed: ' + $_.Exception.Message) }");
+        sb.AppendLine("Start-Sleep -Milliseconds 1200");
+        sb.AppendLine("if ($pr) { Write-Log ('after 1.2s exited=' + $pr.HasExited + ' code=' + $(if ($pr.HasExited) { $pr.ExitCode } else { 'running' })) }");
+        sb.AppendLine("if ($ok) { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }");
         // PowerShell 5.1 读取无 BOM 的 UTF-8 会按 ANSI 解析，路径含中文时会乱码，故带 BOM 写入
         File.WriteAllText(scriptPath, sb.ToString(), new UTF8Encoding(true));
         return scriptPath;

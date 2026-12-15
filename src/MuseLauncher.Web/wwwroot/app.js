@@ -98,6 +98,7 @@ const I18N = {
     update_restarting:'更新完成，服务正在重启…',
     update_restart_ok:'更新完成，正在刷新页面…',
     update_restart_timeout:'服务未在预期时间内恢复，请手动重启。',
+    update_verify_failed:(c)=>`服务已重启但运行版本未变化（${c}），请查看更新日志或手动更新。`,
     update_failed:'更新失败', update_done:'已完成',
   },
   en: {
@@ -193,6 +194,7 @@ const I18N = {
     update_restarting:'Update applied, restarting the service…',
     update_restart_ok:'Update complete, reloading…',
     update_restart_timeout:'The service did not come back in time. Please restart it manually.',
+    update_verify_failed:(c)=>`The service restarted but is still not running the new build (${c}). Check the update log or update manually.`,
     update_failed:'Update failed', update_done:'Done',
   }
 };
@@ -1053,25 +1055,34 @@ async function applyUpdate(){
       await runUpdateCheck();
       return;
     }
-    await waitForRestart();
+    await waitForRestart(r.targetCommit||'');
   }catch(e){
     updateBusy=false; apply.textContent=t('update_apply'); checkBtn.disabled=false;
     res.className='proxy-result err'; res.textContent=t('update_failed')+': '+(e.message||e);
   }
 }
-async function waitForRestart(){
+async function waitForRestart(expected){
   const res=$('#updateResult');
   await sleepMs(3000);
   const started=Date.now();
+  const want=String(expected||'').toLowerCase();
   while(Date.now()-started < 150000){
     try{
       const r=await fetch('/api/update/ping',{cache:'no-store'});
       if(r.ok){
         const d=await r.json();
         if(d && d.ok){
-          res.className='proxy-result ok'; res.textContent=t('update_restart_ok');
-          await sleepMs(700);
-          location.reload();
+          const got=String(d.commit||'').toLowerCase();
+          if(!want || got.startsWith(want.slice(0,7))){
+            res.className='proxy-result ok'; res.textContent=t('update_restart_ok');
+            await sleepMs(700);
+            location.reload();
+            return;
+          }
+          res.className='proxy-result err'; res.textContent=t('update_verify_failed',(got||'-').slice(0,7));
+          updateBusy=false;
+          const a0=$('#updateApply'); if(a0){ a0.textContent=t('update_apply'); a0.disabled=false; }
+          const c0=$('#updateCheck'); if(c0) c0.disabled=false;
           return;
         }
       }
