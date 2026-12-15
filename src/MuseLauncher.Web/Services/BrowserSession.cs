@@ -14,7 +14,9 @@ namespace MuseLauncher.Web.Services;
 /// </summary>
 public sealed class BrowserSession : IAsyncDisposable
 {
-    public const string MuseOrigin = "https://muse.ai";
+    /// <summary>上游站点源；默认 muse.ai，可通过环境变量 MUSEL_MUSE_ORIGIN 指向本地测试服务。</summary>
+    public static readonly string MuseOrigin =
+        (Environment.GetEnvironmentVariable("MUSEL_MUSE_ORIGIN") ?? "https://muse.ai").Trim().TrimEnd('/');
     public long AccountId { get; }
     public string ProxySnapshot { get; }
 
@@ -81,16 +83,59 @@ public sealed class BrowserSession : IAsyncDisposable
             return cookies.GetCookies(new Uri(MuseOrigin)).Cast<Cookie>().Select(c => c.Name).ToList();
     }
 
+    /// <summary>拼出 Cookie 请求头（供 WebSocket 等非 HttpClient 通道复用隔离登录态）。</summary>
+    public string GetCookieHeader()
+    {
+        lock (cookieGate)
+        {
+            var list = cookies.GetCookies(new Uri(MuseOrigin)).Cast<Cookie>().ToList();
+            return string.Join("; ", list.Select(c => c.Name + "=" + c.Value));
+        }
+    }
+
+    private string RewriteUpstreamReferer(string referer)
+    {
+        var marker = "/muse/" + AccountId;
+        var idx = referer.IndexOf(marker, StringComparison.Ordinal);
+        if (idx < 0) return MuseOrigin + "/";
+        var rest = referer.Substring(idx + marker.Length);
+        if (rest.Length == 0 || rest[0] != '/') rest = "/" + rest;
+        return MuseOrigin + rest;
+    }
+
     /// <summary>转发请求到 muse.ai。targetPath 以 / 开头，可含 query。</summary>
     public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string targetPath,
         Stream? body, IHeaderDictionary requestHeaders, CancellationToken ct)
     {
         EnsureNotDisposed();
+        try
+        {
+            return await SendOnceAsync(method, targetPath, body, requestHeaders, ct);
+        }
+        catch (Exception ex) when (body is null
+            && (method == HttpMethod.Get || method == HttpMethod.Head)
+            && (ex is HttpRequestException || ex is IOException))
+        {
+            // 连接池偶发复用了已被上游关闭的空闲连接；幂等请求重试一次
+            return await SendOnceAsync(method, targetPath, body, requestHeaders, ct);
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendOnceAsync(HttpMethod method, string targetPath,
+        Stream? body, IHeaderDictionary requestHeaders, CancellationToken ct)
+    {
         var uri = new Uri(MuseOrigin + targetPath);
         var req = new HttpRequestMessage(method, uri);
         if (body is not null)
         {
             req.Content = new StreamContent(body);
+            // 保留原始长度与内容类型，避免上游收到无 Content-Length / Content-Type 的请求
+            var cl = requestHeaders.ContentLength;
+            if (cl.HasValue) req.Content.Headers.ContentLength = cl.Value;
+            if (requestHeaders.TryGetValue("Content-Type", out var ctv) && ctv.Count > 0)
+                req.Content.Headers.TryAddWithoutValidation("Content-Type", ctv.ToString());
+            if (requestHeaders.TryGetValue("Content-Encoding", out var cev) && cev.Count > 0)
+                req.Content.Headers.TryAddWithoutValidation("Content-Encoding", cev.ToString());
         }
 
         // 透传客户端请求头（剔除 hop-by-hop / 主机相关）
@@ -99,13 +144,23 @@ public sealed class BrowserSession : IAsyncDisposable
             if (IsHopByHop(h.Key)) continue;
             if (h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase)) continue;
             if (h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase)) continue; // 用隔离容器
-            if (h.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase) ||
-                h.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase))
-            {
-                // 保留来自我们代理域的 referer，让站点认为请求同源
-            }
+            if (h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) ||
+                h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) ||
+                h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) continue; // 已写入 req.Content.Headers
             var joined = string.Join(",", h.Value.Where(v => v is not null));
             if (string.IsNullOrEmpty(joined)) continue;
+            if (h.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase))
+            {
+                // 页面经本地代理访问，浏览器 Origin 是代理域；还原为上游源，避免 CSRF/源校验拒绝
+                req.Headers.TryAddWithoutValidation("Origin", MuseOrigin);
+                continue;
+            }
+            if (h.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase))
+            {
+                // 还原 Referer 并去掉 /muse/{id} 前缀，让站点认为请求来自自身页面
+                req.Headers.TryAddWithoutValidation("Referer", RewriteUpstreamReferer(joined));
+                continue;
+            }
             req.Headers.TryAddWithoutValidation(h.Key, joined);
         }
         if (string.IsNullOrEmpty(req.Headers.UserAgent?.ToString()))

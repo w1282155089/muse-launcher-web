@@ -18,6 +18,7 @@ public static class ProxyResponseRewriter
         "X-Frame-Options",
         "Content-Security-Policy",
         "Content-Security-Policy-Report-Only",
+        "Referrer-Policy",      // 统一改为 same-origin，保证根相对请求仍带 /muse/{id} Referer
         "Content-Encoding",     // 已由 HttpClient 解压
         "Content-Length",       // 由 Kestrel 重新计算
         "Content-Type",         // 由代理层按改写后的内容重新设置
@@ -43,6 +44,8 @@ public static class ProxyResponseRewriter
             if (StripHeaders.Contains(h.Key)) continue;
             ctx.Response.Headers[h.Key] = h.Value.ToArray();
         }
+        // 站点页面同源子请求（根相对资源 / API）仍携带页面路径，供后端兜底路由识别账号
+        ctx.Response.Headers["Referrer-Policy"] = "same-origin";
     }
 
     public static async Task<(byte[] bytes, string contentType)> RewriteBodyAsync(
@@ -67,34 +70,96 @@ public static class ProxyResponseRewriter
 
         if (isHtml)
         {
-            // 让页面内相对资源解析回本代理路径
-            var baseTag = $"<base href=\"{accountPrefix}/\">";
-            if (Regex.IsMatch(text, @"<head[^>]*>", RegexOptions.IgnoreCase))
-                text = Regex.Replace(text, @"<head[^>]*>", m => m.Value + baseTag, RegexOptions.IgnoreCase);
-            else
-                text = baseTag + text;
-
             // 改写 HTML 属性中以 / 开头的绝对资源路径（src/href/action），避免绕过代理
             text = Regex.Replace(text,
                 @"(?<a>\b(?:src|href|action|poster)\s*=\s*)(?<q>['""])/(?<p>[^'""]*)(\k<q>)",
                 m => m.Groups["a"].Value + m.Groups["q"].Value + accountPrefix + "/" + m.Groups["p"].Value + m.Groups["q"].Value,
                 RegexOptions.IgnoreCase);
 
+            // srcset 中以 / 开头的候选地址
+            text = Regex.Replace(text,
+                @"(?<a>\bsrcset\s*=\s*)(?<q>['""])(?<v>[^'""]*)(\k<q>)",
+                m =>
+                {
+                    var v = Regex.Replace(m.Groups["v"].Value, @"(^|,\s*)/(?!/)", "$1" + accountPrefix + "/");
+                    return m.Groups["a"].Value + m.Groups["q"].Value + v + m.Groups["q"].Value;
+                },
+                RegexOptions.IgnoreCase);
+
             // 移除页面自身的嵌入限制元信息（若有）
             text = Regex.Replace(text, @"<meta[^>]+http-equiv=['""]?X-Frame-Options['""]?[^>]*>", "", RegexOptions.IgnoreCase);
+
+            // 属性改写完成后再插入 <base>（否则会被上面的属性改写二次加前缀）
+            // 让页面内相对资源解析回本代理路径
+            var baseTag = $"<base href=\"{accountPrefix}/\">";
+            // 头部最靠前注入路由桥：拦截页面 JS 发出的根相对请求（/_next/...、/api/...），
+            // 统一加上 /muse/{id} 前缀，避免落到启动器自身根路径导致脚本/接口 404、按钮无响应
+            var bridgeTag = "<script data-muse-web-bridge>" + BuildRoutingBridgeScript(accountPrefix) + "</script>";
+            var headInject = baseTag + bridgeTag;
+            if (Regex.IsMatch(text, @"<head[^>]*>", RegexOptions.IgnoreCase))
+                text = Regex.Replace(text, @"<head[^>]*>", m => m.Value + headInject, RegexOptions.IgnoreCase);
+            else
+                text = headInject + text;
 
             var scripts = BuildInjectionScripts(inject);
             if (!string.IsNullOrEmpty(scripts))
             {
-                var tag = "<script data-muse-web-bridge>" + scripts + "</script>";
+                var tag = "<script data-muse-web-bridge-body>" + scripts + "</script>";
                 if (text.Contains("</body>", StringComparison.OrdinalIgnoreCase))
                     text = Regex.Replace(text, @"</body>", tag + "</body>", RegexOptions.IgnoreCase);
                 else
                     text += tag;
             }
         }
+        else if (isCss)
+        {
+            // 样式表里 url(/xxx) 形式的根相对资源同样走代理
+            text = Regex.Replace(text,
+                @"url\(\s*(?<q>['""]?)(?<p>/[^/][^)'""]*)(\k<q>)\s*\)",
+                m => "url(" + m.Groups["q"].Value + accountPrefix + m.Groups["p"].Value + m.Groups["q"].Value + ")",
+                RegexOptions.IgnoreCase);
+        }
 
         return (Encoding.UTF8.GetBytes(text), ct);
+    }
+
+    /// <summary>
+    /// 注入到 &lt;head&gt; 最前面的路由桥：页面脚本常直接请求根相对路径（/_next/static/...、/api/...），
+    /// 这些请求若不改写会命中启动器自身的根路径；这里统一改写到本账号代理前缀下。
+    /// 服务端另有基于 Referer 的兜底路由，覆盖无法拦截的请求（动态 script/link/img、Worker 等）。
+    /// </summary>
+    public static string BuildRoutingBridgeScript(string accountPrefix)
+    {
+        var prefix = accountPrefix.TrimEnd('/');
+        var pJson = System.Text.Json.JsonSerializer.Serialize(prefix);
+        return "(function(){try{"
+            + "var P=" + pJson + ";"
+            + "function fix(u){if(typeof u!=='string'||u.length===0)return u;"
+            + "if(u.charAt(0)!=='/'||u.charAt(1)==='/'||u.charAt(1)==='\\\\')return u;"
+            + "if(u===P||u.indexOf(P+'/')===0||u.indexOf(P+'?')===0)return u;"
+            + "return P+u;}"
+            + "var of=window.fetch;"
+            + "if(typeof of==='function'){window.fetch=function(input,init){try{"
+            + "if(typeof input==='string')input=fix(input);"
+            + "else if(typeof URL!=='undefined'&&input instanceof URL){var f=fix(input.pathname+input.search+input.hash);if(f!==input.pathname+input.search+input.hash)input=new URL(f,location.href);}"
+            + "}catch(e){}return of.call(this,input,init);};}"
+            + "if(window.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open;"
+            + "XMLHttpRequest.prototype.open=function(){try{if(arguments.length>1)arguments[1]=fix(String(arguments[1]));}catch(e){}return xo.apply(this,arguments);};}"
+            + "if(navigator.sendBeacon){var sb=navigator.sendBeacon.bind(navigator);"
+            + "navigator.sendBeacon=function(u,d){try{u=fix(typeof u==='string'?u:u&&u.href?u.href:u);}catch(e){}return sb(u,d);};}"
+            + "if(window.EventSource){var OE=window.EventSource;"
+            + "window.EventSource=function(u,c){try{u=fix(String(u));}catch(e){}return new OE(u,c);};window.EventSource.prototype=OE.prototype;}"
+            + "if(window.history){"
+            + "var ps=history.pushState;history.pushState=function(){var a=Array.prototype.slice.call(arguments);try{if(a.length>2&&typeof a[2]==='string')a[2]=fix(a[2]);}catch(e){}return ps.apply(this,a);};"
+            + "var rs=history.replaceState;history.replaceState=function(){var a=Array.prototype.slice.call(arguments);try{if(a.length>2&&typeof a[2]==='string')a[2]=fix(a[2]);}catch(e){}return rs.apply(this,a);};"
+            + "}"
+            + "document.addEventListener('click',function(e){try{"
+            + "var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;"
+            + "if(!a||a.target||a.hasAttribute('download'))return;"
+            + "var h=a.getAttribute('href');"
+            + "if(h&&h.charAt(0)==='/'&&h.charAt(1)!=='/'&&h.indexOf(P)!==0){e.preventDefault();location.href=P+h;}"
+            + "}catch(e){}},true);"
+            + "}catch(e){}})();";
     }
 
     public static string BuildInjectionScripts(InjectSettings s)

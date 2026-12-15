@@ -47,6 +47,26 @@ app.Lifetime.ApplicationStopping.Register(() =>
     try { core.StopAsync().GetAwaiter().GetResult(); } catch { }
 });
 
+// 根路径兜底：站点 iframe 内 JS 直接请求根相对资源/接口（/_next/*、/api/* 等）时，
+// 浏览器会把这些请求发到启动器根路径；按 Referer 中的 /muse/{id} 归属转回对应账号会话。
+app.Use(async (ctx, next) =>
+{
+    var path = ctx.Request.Path.Value ?? "";
+    if (path.StartsWith("/muse/", StringComparison.Ordinal))
+    {
+        await next();
+        return;
+    }
+    var accountId = TryGetAccountIdFromReferer(ctx.Request);
+    if (accountId is null)
+    {
+        await next();
+        return;
+    }
+    var targetPath = path + (ctx.Request.QueryString.HasValue ? ctx.Request.QueryString.Value : "");
+    await ProxyToAccountAsync(ctx, accountId.Value, targetPath);
+});
+
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
@@ -1060,9 +1080,7 @@ app.MapPost("/api/tasks/event", (TaskEventReq req) =>
 
 // ==================== 反向代理 ====================
 
-app.Map("/muse/{id:long}/{**path}", HandleProxyAsync);
-
-async Task HandleProxyAsync(HttpContext ctx)
+app.Map("/muse/{id:long}/{**path}", async ctx =>
 {
     var idRaw = ctx.Request.RouteValues["id"]?.ToString();
     if (!long.TryParse(idRaw, out var id))
@@ -1074,7 +1092,12 @@ async Task HandleProxyAsync(HttpContext ctx)
     var path = ctx.Request.RouteValues["path"]?.ToString() ?? "";
     var targetPath = "/" + path;
     if (ctx.Request.QueryString.HasValue) targetPath += ctx.Request.QueryString.Value;
+    await ProxyToAccountAsync(ctx, id, targetPath);
+});
 
+// 按账号 ID 转发到上游（/muse/{id}/** 与根路径 Referer 兜底共用）
+async Task ProxyToAccountAsync(HttpContext ctx, long id, string targetPath)
+{
     BrowserSession session;
     try { session = await state.GetSessionAsync(id); }
     catch (Exception ex)
@@ -1129,6 +1152,23 @@ async Task HandleProxyAsync(HttpContext ctx)
     }
 }
 
+// 从同源 Referer（http://host/muse/{id}/...）解析账号 ID；非同源/无 Referer 返回 null
+static long? TryGetAccountIdFromReferer(HttpRequest req)
+{
+    var referer = req.Headers.Referer.ToString();
+    if (string.IsNullOrEmpty(referer)) return null;
+    if (!Uri.TryCreate(referer, UriKind.Absolute, out var uri)) return null;
+    var host = req.Host.Value ?? "";
+    if (!string.Equals(uri.Authority, host, StringComparison.OrdinalIgnoreCase)) return null;
+    var p = uri.AbsolutePath;
+    const string prefix = "/muse/";
+    if (!p.StartsWith(prefix, StringComparison.Ordinal)) return null;
+    var rest = p.Substring(prefix.Length);
+    var slash = rest.IndexOf('/');
+    var idText = slash >= 0 ? rest.Substring(0, slash) : rest;
+    return long.TryParse(idText, out var id) ? id : null;
+}
+
 async Task ProxyWebSocketAsync(HttpContext ctx, BrowserSession session, long id, string targetPath)
 {
     // 由于浏览器到我们服务端是 WebSocket，服务端到 muse.ai 也需 WebSocket。
@@ -1136,7 +1176,15 @@ async Task ProxyWebSocketAsync(HttpContext ctx, BrowserSession session, long id,
     using var clientWs = new System.Net.WebSockets.ClientWebSocket();
     clientWs.Options.SetRequestHeader("User-Agent",
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36");
-    var wsUri = new Uri("wss://muse.ai" + targetPath);
+    var cookieHeader = session.GetCookieHeader();
+    if (!string.IsNullOrEmpty(cookieHeader))
+        clientWs.Options.SetRequestHeader("Cookie", cookieHeader);
+    var wsBase = BrowserSession.MuseOrigin.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+        ? "wss://" + BrowserSession.MuseOrigin.Substring("https://".Length)
+        : BrowserSession.MuseOrigin.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            ? "ws://" + BrowserSession.MuseOrigin.Substring("http://".Length)
+            : BrowserSession.MuseOrigin;
+    var wsUri = new Uri(wsBase + targetPath);
     try
     {
         await clientWs.ConnectAsync(wsUri, ctx.RequestAborted);
