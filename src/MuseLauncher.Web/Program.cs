@@ -1406,8 +1406,12 @@ async Task ProxyWebSocketAsync(HttpContext ctx, BrowserSession session,
     var acceptLanguage = ctx.Request.Headers.AcceptLanguage.ToString();
     if (!string.IsNullOrEmpty(acceptLanguage))
         clientWs.Options.SetRequestHeader("Accept-Language", acceptLanguage);
+    // 页面地址规范化后 iframe URL 是真实路径（/），WS 请求的 Referer 还原不出
+    // 页面源；此时默认用主站源。此前回退到目标域名（网关 vm 域名），
+    // 网关 Origin 校验失败返回 401，页面一直「正在预热」、消息发不出去。
     var pageOrigin = UpstreamProxy.RefererToUpstream(
-        ctx.Request.Headers.Referer.ToString(), session.AccountId)?.PageOrigin ?? origin;
+        ctx.Request.Headers.Referer.ToString(), session.AccountId)?.PageOrigin
+        ?? UpstreamProxy.MuseOrigin;
     clientWs.Options.SetRequestHeader("Origin", pageOrigin);
     var target = new Uri(origin + targetPath);
     var cookieHeader = session.GetCookieHeader(target);

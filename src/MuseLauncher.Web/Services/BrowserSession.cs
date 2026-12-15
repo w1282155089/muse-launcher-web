@@ -193,7 +193,9 @@ public sealed class BrowserSession : IAsyncDisposable
 
         var upstreamReferer = UpstreamProxy.RefererToUpstream(
             requestHeaders.TryGetValue("Referer", out var refv) ? refv.ToString() : null, AccountId);
-        var pageOrigin = upstreamReferer?.PageOrigin ?? (target.Scheme + "://" + target.Authority);
+        // Referer 还原不出页面源时（地址规范化后为 /）默认主站源，
+        // 不能回退到目标域名，否则跨域接口 Origin 校验失败
+        var pageOrigin = upstreamReferer?.PageOrigin ?? MuseOrigin;
 
         // 透传客户端请求头（剔除 hop-by-hop / 主机相关 / 会让响应变形的编码协商）
         foreach (var h in requestHeaders)
