@@ -1,5 +1,5 @@
-using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using MuseLauncher.Core;
 
@@ -7,9 +7,13 @@ namespace MuseLauncher.Web.Services;
 
 /// <summary>
 /// 反向代理响应改写：
-/// - 剥离 X-Frame-Options / CSP frame-ancestors，使 muse.ai 可在 iframe 中显示
-/// - 将 HTML/CSS/JS 中指向 muse.ai 的绝对 URL 改写为经代理的路径（同源，保留隔离 Cookie）
-/// - 在 HTML 的 &lt;/body&gt; 前注入主题同步、自动审批、任务探针脚本（复用 Core 生成的脚本）
+/// - 剥离 X-Frame-Options / CSP frame-ancestors，使上游页面可在 iframe 中显示
+/// - Location / Refresh / Link 等头里的相对与白名单绝对地址改写为代理路径，
+///   跨域登录跳转（auth.muse.ai / Meta / Facebook / Google / Apple）不逃出会话
+/// - HTML 头部注入 &lt;base&gt; + 路由桥：页面 JS 发出的根相对/绝对请求
+///   （fetch / XHR / WebSocket / EventSource / 表单 / 链接 / 弹窗）统一改写到
+///   本账号代理前缀；不改写 HTML 属性，避免与 RSC 数据不一致导致水合失败
+/// - 注入主题同步、自动审批、任务探针脚本（复用 Core 生成的脚本）
 /// </summary>
 public static class ProxyResponseRewriter
 {
@@ -24,133 +28,289 @@ public static class ProxyResponseRewriter
         "Content-Type",         // 由代理层按改写后的内容重新设置
         "Transfer-Encoding",
         "Set-Cookie",           // 由隔离 CookieContainer 处理
+        "Clear-Site-Data",      // 不能让上游清掉启动器自身的 Cookie
+        "Connection",
+        "Keep-Alive",
+        "Proxy-Authenticate",
+        "Proxy-Authorization",
+        "TE",
+        "Trailer",
+        "Upgrade",
     };
 
-    public static void SanitizeResponseHeaders(HttpResponseMessage upstream, HttpContext ctx, string accountPrefix)
+    public static void SanitizeResponseHeaders(HttpResponseMessage upstream, HttpContext ctx,
+        long accountId, string currentHost)
     {
-        foreach (var h in upstream.Headers)
+        var isHtml = upstream.Content.Headers.ContentType?.MediaType
+            ?.Equals("text/html", StringComparison.OrdinalIgnoreCase) == true;
+
+        void Copy(string key, IEnumerable<string> values)
         {
-            if (StripHeaders.Contains(h.Key)) continue;
-            if (h.Key.Equals("Location", StringComparison.OrdinalIgnoreCase))
+            if (StripHeaders.Contains(key)) return;
+            // HTML 被注入改写过，旧校验器会让浏览器拿 304 用未改写的缓存版本
+            if (isHtml && (key.Equals("ETag", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("Last-Modified", StringComparison.OrdinalIgnoreCase))) return;
+            if (key.Equals("Location", StringComparison.OrdinalIgnoreCase)
+                || key.Equals("Content-Location", StringComparison.OrdinalIgnoreCase))
             {
-                var loc = h.Value.FirstOrDefault() ?? "";
-                ctx.Response.Headers["Location"] = ProxyUrlHelper.ToProxyUrl(loc, accountPrefix);
-                continue;
+                ctx.Response.Headers[key] = UpstreamProxy.ToProxyUrl(values.FirstOrDefault(), accountId, currentHost);
+                return;
             }
-            ctx.Response.Headers[h.Key] = h.Value.ToArray();
+            if (key.Equals("Refresh", StringComparison.OrdinalIgnoreCase))
+            {
+                ctx.Response.Headers[key] = RewriteRefresh(values.FirstOrDefault() ?? "", accountId, currentHost);
+                return;
+            }
+            if (key.Equals("Link", StringComparison.OrdinalIgnoreCase))
+            {
+                ctx.Response.Headers[key] = values
+                    .Select(v => Regex.Replace(v, @"<([^>]+)>",
+                        m => "<" + UpstreamProxy.ToProxyUrl(m.Groups[1].Value, accountId, currentHost) + ">"))
+                    .ToArray();
+                return;
+            }
+            ctx.Response.Headers[key] = values.ToArray();
         }
-        foreach (var h in upstream.Content.Headers)
-        {
-            if (StripHeaders.Contains(h.Key)) continue;
-            ctx.Response.Headers[h.Key] = h.Value.ToArray();
-        }
+
+        foreach (var h in upstream.Headers) Copy(h.Key, h.Value);
+        foreach (var h in upstream.Content.Headers) Copy(h.Key, h.Value);
         // 站点页面同源子请求（根相对资源 / API）仍携带页面路径，供后端兜底路由识别账号
         ctx.Response.Headers["Referrer-Policy"] = "same-origin";
     }
 
-    public static async Task<(byte[] bytes, string contentType)> RewriteBodyAsync(
-        Stream stream, string? contentType, string accountPrefix, InjectSettings inject)
+    private static string RewriteRefresh(string value, long accountId, string currentHost)
+    {
+        var m = Regex.Match(value, @"^(\s*\d+\s*;\s*url\s*=\s*)(.+)$", RegexOptions.IgnoreCase);
+        return m.Success
+            ? m.Groups[1].Value + UpstreamProxy.ToProxyUrl(m.Groups[2].Value.Trim().Trim('\'', '"'), accountId, currentHost)
+            : value;
+    }
+
+    /// <summary>只改写 HTML；其余内容由调用方流式透传，不整包缓冲（流式聊天/大 chunk 不被拖住）。</summary>
+    public static async Task<(byte[] bytes, string contentType)> RewriteHtmlAsync(
+        Stream stream, string? contentType, long accountId, string currentHost,
+        string intendedPath, InjectSettings inject)
     {
         using var ms = new MemoryStream();
         await stream.CopyToAsync(ms);
-        var bytes = ms.ToArray();
-        var ct = contentType ?? "application/octet-stream";
-        var isHtml = ct.Contains("text/html", StringComparison.OrdinalIgnoreCase);
-        var isCss = ct.Contains("text/css", StringComparison.OrdinalIgnoreCase);
-        var isJs = ct.Contains("javascript", StringComparison.OrdinalIgnoreCase)
-                   || ct.Contains("application/json", StringComparison.OrdinalIgnoreCase);
+        var ct = contentType ?? "text/html; charset=utf-8";
+        var text = Encoding.UTF8.GetString(ms.ToArray());
 
-        if (!(isHtml || isCss || isJs)) return (bytes, ct);
+        // 注意：不改写页面 HTML 属性中的 URL，也不在 HTML 文本里替换绝对地址。
+        // 改写后的 DOM 会与流式 RSC 数据不一致，React 水合失败 → 页面按钮/输入框全部失去交互。
+        // 路由由 <base> + 注入脚本 + 服务端兜底中间件共同完成。
+        text = Regex.Replace(text, @"<meta[^>]+http-equiv=['""]?X-Frame-Options['""]?[^>]*>", "", RegexOptions.IgnoreCase);
+        // meta refresh 跳转同样不能逃出代理
+        text = Regex.Replace(text,
+            @"(<meta[^>]+http-equiv=['""]?refresh['""]?[^>]*content=['""]\s*\d+\s*;\s*url\s*=\s*)([^'"">]+)",
+            m => m.Groups[1].Value + UpstreamProxy.ToProxyUrl(m.Groups[2].Value, accountId, currentHost),
+            RegexOptions.IgnoreCase);
 
-        // 非 HTML（JS/CSS/JSON）原样返回：改写源码里的 URL 容易破坏 Next.js 水合/运行时逻辑，
-        // 页面发起的根相对与绝对请求统一交由注入的路由桥 + 服务端 Referer 兜底处理。
-        if (!isHtml) return (bytes, ct);
+        var accountPrefix = UpstreamProxy.AccountPrefix(accountId);
+        var currentPrefix = UpstreamProxy.PrefixForHost(accountId, currentHost);
+        var headInject = $"<base href=\"{currentPrefix}/\">"
+            + "<script data-muse-web-bridge>" + BuildRoutingBridgeScript(accountId, currentHost) + "</script>";
+        // 只匹配真正的 <head> 标签（不能误伤 <header>，否则 DOM 错乱、React 无法水合）
+        var headTag = Regex.Match(text, @"<head(?:\s[^>]*)?>", RegexOptions.IgnoreCase);
+        text = headTag.Success
+            ? text.Insert(headTag.Index + headTag.Length, headInject)
+            : headInject + text;
 
-        var text = Encoding.UTF8.GetString(bytes);
-
+        var bodyTags = "";
+        // Next.js App Router 按 window.location.pathname 匹配路由；代理前缀 /muse/{id}/ 会被当成
+        // 未知路由。必须在水合完成后再 router.replace(真实路径)：水合前改 URL 会造成 RSC/HTML
+        // 不一致（React #418），水合后替换则路由正常。真实路径由服务端注入，不再靠猜页面文案。
+        if (currentPrefix == accountPrefix)
+            bodyTags += "<script data-muse-route-fix>" + BuildRouteFixScript(intendedPath) + "</script>";
+        var scripts = BuildInjectionScripts(inject);
+        if (!string.IsNullOrEmpty(scripts))
+            bodyTags += "<script data-muse-web-bridge-body>" + scripts + "</script>";
+        if (bodyTags.Length > 0)
         {
-            // 注意：不改写页面 HTML 属性中的 URL，也不在 HTML 文本里替换 muse.ai 绝对地址。
-            // 改写后的 DOM 会与流式 RSC 数据不一致，React 水合失败 → 页面按钮/输入框全部失去交互。
-            // 路由由 <base> + 注入脚本 + 服务端兜底中间件共同完成：相对资源走 base，根相对资源走兜底。
-
-            // 移除页面自身的嵌入限制元信息（若有）
-            text = Regex.Replace(text, @"<meta[^>]+http-equiv=['""]?X-Frame-Options['""]?[^>]*>", "", RegexOptions.IgnoreCase);
-
-            // 属性改写完成后再插入 <base>（否则会被上面的属性改写二次加前缀）
-            // 让页面内相对资源解析回本代理路径
-            var baseTag = $"<base href=\"{accountPrefix}/\">";
-            // 头部最靠前注入路由桥：拦截页面 JS 发出的根相对请求（/_next/...、/api/...），
-            // 统一加上 /muse/{id} 前缀，避免落到启动器自身根路径导致脚本/接口 404、按钮无响应
-            var bridgeTag = "<script data-muse-web-bridge>" + BuildRoutingBridgeScript(accountPrefix) + "</script>";
-            var headInject = baseTag + bridgeTag;
-            // 只匹配真正的 <head> 标签（不能误伤 <header>，否则每个 <header> 都会被塞入 base+bridge 导致 DOM 错乱、React 无法水合）
-            var headTag = Regex.Match(text, @"<head(?:\s[^>]*)?>", RegexOptions.IgnoreCase);
-            if (headTag.Success)
-                text = text.Insert(headTag.Index + headTag.Length, headInject);
-            else
-                text = headInject + text;
-
-            var scripts = BuildInjectionScripts(inject);
-            // Next.js App Router 按 window.location.pathname 匹配路由；代理前缀 /muse/{id}/ 会被当成未知路由，
-            // 首屏显示“找不到页面”。必须在水合完成后再调用 router.replace('/')：
-            // 水合前改 URL 会造成 RSC/HTML 不一致（React #418），水合后替换则路由正常且不会报错。
-            var routeFix = "<script data-muse-route-fix>(function(){var n=0;var done=false;"
-                + "var t=setInterval(function(){if(done)return;try{"
-                + "var txt=document.body&&document.body.innerText?document.body.innerText:'';"
-                + "var ready=txt.indexOf('找不到页面')>=0||txt.indexOf('消息')>=0||txt.indexOf('聊天')>=0;"
-                + "if(ready&&window.next&&window.next.router&&typeof window.next.router.replace==='function'){"
-                + "done=true;clearInterval(t);setTimeout(function(){try{window.next.router.replace('/');}catch(e){}},300);}"
-                + "}catch(e){}if(++n>200)clearInterval(t);},200);})();</script>";
-            var bodyTags = routeFix + (string.IsNullOrEmpty(scripts) ? "" : "<script data-muse-web-bridge-body>" + scripts + "</script>");
-            if (text.Contains("</body>", StringComparison.OrdinalIgnoreCase))
-                text = Regex.Replace(text, @"</body>", bodyTags + "</body>", RegexOptions.IgnoreCase);
-            else
-                text += bodyTags;
+            text = text.Contains("</body>", StringComparison.OrdinalIgnoreCase)
+                ? Regex.Replace(text, @"</body>", _ => bodyTags + "</body>", RegexOptions.IgnoreCase)
+                : text + bodyTags;
         }
 
         return (Encoding.UTF8.GetBytes(text), ct);
     }
 
-    /// <summary>
-    /// 注入到 &lt;head&gt; 最前面的路由桥：页面脚本常直接请求根相对路径（/_next/static/...、/api/...），
-    /// 这些请求若不改写会命中启动器自身的根路径；这里统一改写到本账号代理前缀下。
-    /// 服务端另有基于 Referer 的兜底路由，覆盖无法拦截的请求（动态 script/link/img、Worker 等）。
-    /// </summary>
-    public static string BuildRoutingBridgeScript(string accountPrefix)
+    private static string BuildRouteFixScript(string intendedPath)
     {
-        var prefix = accountPrefix.TrimEnd('/');
-        var pJson = System.Text.Json.JsonSerializer.Serialize(prefix);
-        return "(function(){try{"
-            + "var P=" + pJson + ";"
-            + "function fix(u){if(typeof u!=='string'||u.length===0)return u;"
-            + "if(u.indexOf('https://muse.ai')===0)u=u.slice(16)||'/';"
-            + "else if(u.indexOf('http://muse.ai')===0)u=u.slice(15)||'/';"
-            + "if(u.charAt(0)!=='/'||u.charAt(1)==='/'||u.charAt(1)==='\\\\')return u;"
-            + "if(u===P||u.indexOf(P+'/')===0||u.indexOf(P+'?')===0)return u;"
-            + "return P+u;}"
-            + "var of=window.fetch;"
-            + "if(typeof of==='function'){window.fetch=function(input,init){try{"
-            + "if(typeof input==='string')input=fix(input);"
-            + "else if(typeof URL!=='undefined'&&input instanceof URL){var f=fix(input.pathname+input.search+input.hash);if(f!==input.pathname+input.search+input.hash)input=new URL(f,location.href);}"
-            + "}catch(e){}return of.call(this,input,init);};}"
-            + "if(window.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open;"
-            + "XMLHttpRequest.prototype.open=function(){try{if(arguments.length>1)arguments[1]=fix(String(arguments[1]));}catch(e){}return xo.apply(this,arguments);};}"
-            + "if(navigator.sendBeacon){var sb=navigator.sendBeacon.bind(navigator);"
-            + "navigator.sendBeacon=function(u,d){try{u=fix(typeof u==='string'?u:u&&u.href?u.href:u);}catch(e){}return sb(u,d);};}"
-            + "if(window.EventSource){var OE=window.EventSource;"
-            + "window.EventSource=function(u,c){try{u=fix(String(u));}catch(e){}return new OE(u,c);};window.EventSource.prototype=OE.prototype;}"
-            + "if(window.history){"
-            + "var ps=history.pushState;history.pushState=function(){var a=Array.prototype.slice.call(arguments);try{if(a.length>2&&typeof a[2]==='string')a[2]=fix(a[2]);}catch(e){}return ps.apply(this,a);};"
-            + "var rs=history.replaceState;history.replaceState=function(){var a=Array.prototype.slice.call(arguments);try{if(a.length>2&&typeof a[2]==='string')a[2]=fix(a[2]);}catch(e){}return rs.apply(this,a);};"
-            + "}"
-            + "document.addEventListener('click',function(e){try{"
-            + "var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;"
-            + "if(!a||a.target||a.hasAttribute('download'))return;"
-            + "var h=a.getAttribute('href');"
-            + "if(h&&h.charAt(0)==='/'&&h.charAt(1)!=='/'&&h.indexOf(P)!==0){e.preventDefault();location.href=P+h;}"
-            + "}catch(e){}},true);"
-            + "}catch(e){}})();";
+        var pathJson = JsonSerializer.Serialize(string.IsNullOrEmpty(intendedPath) ? "/" : intendedPath);
+        return "(function(){var want=" + pathJson + ";var n=0;var done=false;"
+            + "var t=setInterval(function(){if(done)return;n++;"
+            + "try{var r=window.next&&window.next.router;"
+            + "if(r&&typeof r.replace==='function'){"
+            + "if(r.asPath===want||r.pathname===want){done=true;clearInterval(t);return;}"
+            + "var txt=document.body&&document.body.innerText?document.body.innerText:'';"
+            + "var rendered=txt.indexOf('找不到页面')>=0||txt.indexOf('消息')>=0||txt.indexOf('聊天')>=0"
+            + "||txt.indexOf('Not Found')>=0||txt.length>200;"
+            + "var settled=document.readyState==='complete'&&n>10;"
+            + "if(rendered||settled){done=true;clearInterval(t);"
+            + "setTimeout(function(){try{r.replace(want+location.search+location.hash);}catch(e){}},300);}}"
+            + "}catch(e){}if(n>300)clearInterval(t);},200);})();";
     }
+
+    /// <summary>
+    /// 注入到 &lt;head&gt; 最前面的路由桥。页面脚本常直接请求根相对路径（/_next/*、/api/*）
+    /// 或白名单绝对地址（https://auth.muse.ai/* 等），这些请求若不改写会命中启动器根路径
+    /// 或直接逃到真实域名（Cookie 落浏览器、服务端会话接不上）；这里统一改写到本账号前缀下。
+    /// 服务端另有基于 Referer 的兜底路由，覆盖无法拦截的请求（动态 script/link/img 等）。
+    /// </summary>
+    public static string BuildRoutingBridgeScript(long accountId, string currentHost)
+    {
+        var accountPrefix = UpstreamProxy.AccountPrefix(accountId);
+        var currentPrefix = UpstreamProxy.PrefixForHost(accountId, currentHost);
+        var script = BridgeScriptTemplate
+            .Replace("__ACCOUNT_PREFIX__", JsonSerializer.Serialize(accountPrefix))
+            .Replace("__CURRENT_PREFIX__", JsonSerializer.Serialize(currentPrefix))
+            .Replace("__CURRENT_HOST__", JsonSerializer.Serialize(currentHost.ToLowerInvariant()));
+        return script;
+    }
+
+    private const string BridgeScriptTemplate = """
+(function(){try{
+var P=__ACCOUNT_PREFIX__,CP=__CURRENT_PREFIX__,CH=__CURRENT_HOST__;
+var SUF=['muse.ai','meta.ai','meta.com','facebook.com','facebook.net','fbcdn.net','instagram.com','cdninstagram.com','metaaiusercontent.com','ecto1usercontent.com'];
+var EXACT=['accounts.google.com','appleid.apple.com'];
+var STATIC={'/':1,'/index.html':1,'/style.css':1,'/app.js':1,'/qrcode.min.js':1,'/favicon.ico':1};
+function allowed(h){h=(h||'').toLowerCase();if(EXACT.indexOf(h)>=0)return true;
+  for(var i=0;i<SUF.length;i++){if(h===SUF[i]||h.slice(-SUF[i].length-1)==='.'+SUF[i])return true;}return false;}
+function prefixFor(h){return h==='muse.ai'?P:P+'/@/'+h;}
+function mapPath(path){if(STATIC[path])return null;
+  if(path===P||path.indexOf(P+'/')===0)return null;return CP+path;}
+function fix(u){
+  if(typeof u!=='string'||!u)return u;
+  if(u===P||u.indexOf(P+'/')===0||u.indexOf(P+'?')===0)return u;
+  try{
+    if(u.slice(0,2)==='//'){var pu=new URL('https:'+u);
+      return allowed(pu.hostname)?prefixFor(pu.hostname)+pu.pathname+pu.search+pu.hash:u;}
+    if(/^https?:\/\//i.test(u)){var au=new URL(u);
+      if(au.origin===location.origin){var mp=mapPath(au.pathname);
+        return mp?mp+au.search+au.hash:u;}
+      return allowed(au.hostname)?prefixFor(au.hostname)+au.pathname+au.search+au.hash:u;}
+    if(u.charAt(0)==='/'){var rp=mapPath(u.split(/[?#]/)[0]);
+      return rp?CP+u:u;}
+  }catch(e){}
+  return u;
+}
+function fixWs(u){
+  try{var url=new URL(u,location.href);
+    if(url.protocol==='ws:'||url.protocol==='wss:'){
+      if(url.host===location.host)return u;
+      if(!allowed(url.hostname))return u;
+      return (location.protocol==='https:'?'wss://':'ws://')+location.host
+        +prefixFor(url.hostname)+url.pathname+url.search;
+    }
+    var f=fix(url.href);
+    if(f!==url.href)return (location.protocol==='https:'?'wss://':'ws://')+location.host+f;
+  }catch(e){}
+  return u;
+}
+var of=window.fetch;
+if(typeof of==='function'){window.fetch=function(input,init){try{
+  if(typeof input==='string')input=fix(input);
+  else if(typeof URL!=='undefined'&&input instanceof URL){
+    var f=fix(input.href);if(f!==input.href)input=new URL(f,location.href);}
+  else if(typeof Request!=='undefined'&&input instanceof Request){
+    var rf=fix(input.url);
+    if(rf!==input.url)input=new Request(new URL(rf,location.href).href,input);}
+}catch(e){}return of.call(this,input,init);};}
+if(window.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open=function(){try{
+    if(arguments.length>1)arguments[1]=fix(String(arguments[1]));}catch(e){}
+    return xo.apply(this,arguments);};}
+if(navigator.sendBeacon){var sb=navigator.sendBeacon.bind(navigator);
+  navigator.sendBeacon=function(u,d){try{u=fix(typeof u==='string'?u:(u&&u.href?u.href:u));}catch(e){}
+    return sb(u,d);};}
+if(window.EventSource){var OE=window.EventSource;
+  var NE=function(u,c){try{u=fix(String(u));}catch(e){}return new OE(u,c);};
+  NE.prototype=OE.prototype;NE.CONNECTING=OE.CONNECTING;NE.OPEN=OE.OPEN;NE.CLOSED=OE.CLOSED;
+  window.EventSource=NE;}
+if(window.WebSocket){var OW=window.WebSocket;
+  var NW=function(u,protocols){try{u=fixWs(String(u));}catch(e){}
+    return protocols!==undefined?new OW(u,protocols):new OW(u);};
+  NW.prototype=OW.prototype;
+  NW.CONNECTING=OW.CONNECTING;NW.OPEN=OW.OPEN;NW.CLOSING=OW.CLOSING;NW.CLOSED=OW.CLOSED;
+  window.WebSocket=NW;}
+if(window.Worker){var OWorker=window.Worker;
+  window.Worker=function(u,o){try{u=fix(typeof u==='string'?u:u.href);}catch(e){}
+    return new OWorker(u,o);};}
+if(navigator.serviceWorker&&navigator.serviceWorker.register){
+  var swr=navigator.serviceWorker.register.bind(navigator.serviceWorker);
+  navigator.serviceWorker.register=function(u,o){try{
+    u=fix(typeof u==='string'?u:u.href);
+    if(o&&typeof o.scope==='string')o=Object.assign({},o,{scope:fix(o.scope)});
+  }catch(e){}return swr(u,o);};}
+if(window.history){
+  var ps=history.pushState;
+  history.pushState=function(){var a=Array.prototype.slice.call(arguments);
+    try{if(a.length>2&&typeof a[2]==='string')a[2]=fix(a[2]);}catch(e){}
+    return ps.apply(this,a);};
+  var rs=history.replaceState;
+  history.replaceState=function(){var a=Array.prototype.slice.call(arguments);
+    try{if(a.length>2&&typeof a[2]==='string')a[2]=fix(a[2]);}catch(e){}
+    return rs.apply(this,a);};
+}
+document.addEventListener('click',function(e){try{
+  if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+  var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;
+  if(!a||a.hasAttribute('download'))return;
+  var f=fix(a.href);
+  if(f===a.href)return;
+  e.preventDefault();
+  var target=a.getAttribute('target');
+  if(target&&target!=='_self')window.open(f,target);
+  else location.href=f;
+}catch(err){}},true);
+document.addEventListener('submit',function(e){try{
+  var form=e.target;if(!form||!form.action)return;
+  var submitter=e.submitter;
+  if(submitter&&submitter.formAction){var sf=fix(submitter.formAction);
+    if(sf!==submitter.formAction)submitter.formAction=new URL(sf,location.href).href;}
+  var f=fix(form.action);
+  if(f!==form.action)form.action=new URL(f,location.href).href;
+}catch(err){}},true);
+var oo=window.open;
+if(typeof oo==='function'){window.open=function(u){try{
+  if(typeof u==='string'&&u){var f=fix(u);if(f!==u)arguments[0]=new URL(f,location.href).href;}
+}catch(e){}return oo.apply(window,arguments);};}
+/* 登录弹窗/内嵌认证框的 postMessage：真实流程里认证页以 https://auth.muse.ai 等来源
+   给主站发消息，主站校验 event.origin。代理后两边都是启动器同源，这里把来源翻译回去：
+   发送方包装消息并标注真实页面源，接收方拦截后以正确 origin 重新派发。 */
+function wrapPostMessage(win){try{
+  if(!win||win.__museProxyPmWrapped)return;
+  var orig=win.postMessage.bind(win);
+  win.postMessage=function(data,targetOrigin,transfer){
+    try{
+      var to=typeof targetOrigin==='string'?targetOrigin
+        :(targetOrigin&&targetOrigin.targetOrigin)||'*';
+      var host='';try{host=new URL(to).hostname;}catch(e){}
+      if(to==='*'||allowed(host)){
+        return orig({__museProxyOrigin:'https://'+CH,data:data},location.origin,transfer);
+      }
+    }catch(e){}
+    return orig(data,targetOrigin,transfer);
+  };
+  win.__museProxyPmWrapped=true;
+}catch(e){}}
+function isProxyPage(win){try{var pn=win.location.pathname;
+  return pn===P||pn.indexOf(P+'/')===0;}catch(e){return false;}}
+try{if(window.opener&&window.opener!==window&&isProxyPage(window.opener))
+  wrapPostMessage(window.opener);}catch(e){}
+try{if(window.parent&&window.parent!==window&&isProxyPage(window.parent))
+  wrapPostMessage(window.parent);}catch(e){}
+window.addEventListener('message',function(e){try{
+  if(e.origin!==location.origin)return;
+  var d=e.data;
+  if(!d||typeof d!=='object'||!d.__museProxyOrigin)return;
+  e.stopImmediatePropagation();
+  window.dispatchEvent(new MessageEvent('message',{
+    data:d.data,origin:d.__museProxyOrigin,source:e.source,ports:e.ports}));
+}catch(err){}},true);
+}catch(e){}})();
+""";
 
     public static string BuildInjectionScripts(InjectSettings s)
     {
@@ -169,18 +329,3 @@ public sealed record InjectSettings(
     bool? DarkTheme,
     int AutoApproveLevel,
     bool TaskProbeEnabled);
-
-public static class ProxyUrlHelper
-{
-    /// <summary>把站点绝对 URL 转成经本代理的同源路径。</summary>
-    public static string ToProxyUrl(string absoluteOrRelative, string accountPrefix)
-    {
-        if (string.IsNullOrWhiteSpace(absoluteOrRelative)) return absoluteOrRelative;
-        var s = absoluteOrRelative.Trim();
-        if (s.StartsWith("https://muse.ai", StringComparison.OrdinalIgnoreCase))
-            return accountPrefix + s.Substring("https://muse.ai".Length);
-        if (s.StartsWith("http://muse.ai", StringComparison.OrdinalIgnoreCase))
-            return accountPrefix + s.Substring("http://muse.ai".Length);
-        return s;
-    }
-}

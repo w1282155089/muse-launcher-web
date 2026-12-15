@@ -289,7 +289,7 @@ function ensureFrame(){
   let f=frames.get(currentId);
   if(!f){
     f=document.createElement('iframe');
-    f.className='frame'; f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals');
+    f.className='frame'; f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-storage-access-by-user-activation');
     f.src=`/muse/${currentId}/`;
     frames.set(currentId,f); box.appendChild(f);
   }
@@ -880,7 +880,7 @@ function applyMergeView(){
   const ids=state.mergeIds?[...state.mergeIds]:[];
   if(ids.length>1){ $('#frames').classList.add('merge-mode');
     ids.forEach(id=>{ let f=frames.get(id);
-      if(!f){f=document.createElement('iframe');f.className='frame';f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals');f.src=`/muse/${id}/`;frames.set(id,f);$('#frames').appendChild(f);}
+      if(!f){f=document.createElement('iframe');f.className='frame';f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-storage-access-by-user-activation');f.src=`/muse/${id}/`;frames.set(id,f);$('#frames').appendChild(f);}
       f.classList.remove('hidden'); f.classList.add('merge-tile'); });
   }else{ $('#frames').classList.remove('merge-mode'); $$('.frame').forEach(f=>f.classList.remove('merge-tile')); ensureFrame(); }
 }

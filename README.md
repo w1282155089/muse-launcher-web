@@ -48,7 +48,8 @@
 ```
 浏览器
  ├─ Web 前端（index.html / app.js / style.css）  侧栏·抽屉·配置·全局设置
- └─ iframe  ──►  /muse/{账号ID}/...  ──►  后端反向代理
+ └─ iframe  ──►  /muse/{账号ID}/...          ──►  后端反向代理 ──► muse.ai
+             └─►  /muse/{账号ID}/@/{域名}/... ──►  后端反向代理 ──► auth.muse.ai / Meta / Facebook / Google / Apple（登录跨域跳转不逃出会话）
                                               │
                         ┌─────────────────────┼─────────────────────┐
                         │  每账号独立 BrowserSession                  │
@@ -254,8 +255,10 @@ muse-launcher-web/
 │       ├── Program.cs          # REST API + 反向代理 + WebSocket 转发
 │       ├── Services/
 │       │   ├── AppState.cs             # 全局状态 / 会话 LRU / 设置
-│       │   ├── BrowserSession.cs       # 每账号隔离会话（Cookie + HttpClient + 代理桥）
-│       │   ├── ProxyResponseRewriter.cs# HTML/CSS/JS 重写 + 脚本注入
+│       │   ├── BrowserSession.cs       # 每账号隔离会话（多域名 Cookie + HttpClient + 代理桥）
+│       │   ├── UpstreamProxy.cs        # 多域名白名单映射（主站 + 认证域名）
+│       │   ├── CookieFile.cs           # cookies.txt 统一读写（JSON 行，兼容旧 TSV）
+│       │   ├── ProxyResponseRewriter.cs# HTML 重写 + 路由桥/功能脚本注入
 │       │   ├── FeatureStores.cs        # 全局节点/账号预设/宏库/诊断/合并/proxyctl/WebDAV/内核/订阅 源
 │       │   ├── ProxyUri.cs             # vless/vmess/ss/trojan/hy2/tuic/http/socks5 解析 + sing-box 配置生成
 │       │   ├── SubscriptionParser.cs   # 订阅解析：Base64 / 明文 / Clash YAML / sing-box JSON
@@ -266,9 +269,21 @@ muse-launcher-web/
 
 ---
 
+## 1.2.0 登录链路修复
+
+此前网页版只代理 `muse.ai` 一个域名：登录流程的相对重定向落到启动器根路径，跨域重定向（`auth.muse.ai` / Meta / Facebook 等）直接逃出 iframe，Cookie 落在浏览器里、服务端隔离会话拿不到登录态，表现为「登录后无法继续使用」。1.2.0 改为多域名白名单代理并修了一批转发细节：
+
+- **多域名代理**：`/muse/{id}/` 主站 + `/muse/{id}/@/{域名}/` 认证域名（muse/meta/facebook/instagram/google/apple 白名单，白名单外 404 防开放代理）；相对/绝对 `Location`、`Refresh`、`Link` 统一改写；各域名 Cookie 都进账号隔离容器并落盘
+- **路由桥**：修绝对地址截断 bug；补 `fetch(Request)`、WebSocket、Worker、ServiceWorker、表单、弹窗拦截；登录弹窗 `postMessage` 来源翻译；Next 路由修复改由服务端注入真实路径，不再靠猜页面文案
+- **转发细节**：不转发浏览器 `Accept-Encoding`（zstd 会让页面变乱码）；GET 不带 body、幂等重试恢复；JSON/SSE/媒体流式透传不整包缓冲；启用 WebSocket 中间件且上游连接走账号代理 + 登录 Cookie
+- **Cookie 一致性**：落盘 JSON 行与登录态判断/凭证导出/WebDAV 同步统一解析（此前后三者按旧 TSV 读，界面永远显示未登录、导出与同步丢登录态）；落盘改原子写 + 内容不变不写
+- **回归测试**：`tests/login-flow/` 模拟主站/auth/Facebook 三域名跑完整登录链（29 + 13 + 1 项），无需真实账号
+
+升级后旧账号数据兼容（cookies.txt 两种格式都能读）。若之前已经登录过但界面显示未登录，刷新页面即可；若登录态本身已丢，重新登录一次即可，之后会正确持久化。
+
 ## 已知限制与说明
 
-1. **反向代理的固有维护成本**：muse.ai 是复杂单页应用，且会迭代。本项目在代理层做了 URL 重写、`<base>` 注入、iframe 限制头剥离与功能脚本注入；并额外注入「路由桥」改写页面内根相对请求（`/_next/*`、`/api/*`、动态 script、history 路由、站内链接），服务端再按 `Referer` 中的 `/muse/{id}` 兜底转发，避免根路径请求落到启动器自身造成脚本 404、按钮无响应。若目标站点调整资源加载方式或加强嵌入限制，可能需要微调 `ProxyResponseRewriter.cs` 的重写规则。这不是一次性集成，而是这类「第三方站点包装器」的共性维护点。
+1. **反向代理的固有维护成本**：muse.ai 是复杂单页应用，且会迭代。本项目在代理层做了 URL 重写、`<base>` 注入、iframe 限制头剥离与功能脚本注入；并额外注入「路由桥」改写页面内根相对与白名单绝对请求（`/_next/*`、`/api/*`、fetch/XHR/WebSocket/EventSource、表单、站内链接、登录弹窗、history 路由），服务端再按 `Referer` 中的 `/muse/{id}`（及 `/@/{域名}`）兜底转发，避免根路径请求落到启动器自身造成脚本 404、按钮无响应，也避免跨域登录跳转逃出服务端会话导致「登录后无法继续使用」。若目标站点调整资源加载方式或加强嵌入限制，可能需要微调 `ProxyResponseRewriter.cs` 的重写规则。这不是一次性集成，而是这类「第三方站点包装器」的共性维护点。
 2. **第三方站点连通性**：服务端需能访问 `muse.ai`（国内网络通常需为服务器配置可用出口/代理，可在对应账号里填代理）。本项目的代理测活接口可验证出口可用性。
 3. **本机端口探测**：浏览器无法扫描服务器本机 Clash 端口，`探测` 按钮在网页版不可用，请手动填写代理地址；`测活` 功能完整可用。
 4. **安全**：请用 HTTPS 部署；凭证导出密码不落盘。服务端持有各账号会话 Cookie，请确保 `data/` 目录权限与备份安全。

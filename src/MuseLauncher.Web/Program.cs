@@ -53,8 +53,13 @@ app.Lifetime.ApplicationStopping.Register(() =>
     try { core.StopAsync().GetAwaiter().GetResult(); } catch { }
 });
 
+// WebSocket 升级必须先启用中间件，否则 AcceptWebSocketAsync 直接抛错，
+// 语音/实时聊天连接永远建不起来（此前漏了这一行）。
+app.UseWebSockets();
+
 // 根路径兜底：站点 iframe 内 JS 直接请求根相对资源/接口（/_next/*、/api/* 等）时，
-// 浏览器会把这些请求发到启动器根路径；按 Referer 中的 /muse/{id} 归属转回对应账号会话。
+// 浏览器会把这些请求发到启动器根路径；按 Referer 中的 /muse/{id}（及 /@/{host}）
+// 归属转回对应账号会话与对应上游域名。
 app.Use(async (ctx, next) =>
 {
     var path = ctx.Request.Path.Value ?? "";
@@ -71,10 +76,10 @@ app.Use(async (ctx, next) =>
         await next();
         return;
     }
-    var accountId = TryGetAccountIdFromReferer(ctx.Request);
-    if (accountId is null && LooksLikeSiteResource(ctx.Request, path))
-        accountId = TryGetAccountIdFromCookie(ctx.Request);
-    if (accountId is null)
+    var owner = TryGetAccountFromReferer(ctx.Request);
+    if (owner is null && LooksLikeSiteResource(ctx.Request, path))
+        owner = TryGetAccountFromCookie(ctx.Request);
+    if (owner is null)
     {
         if (path.StartsWith("/_next/", StringComparison.Ordinal) || path.StartsWith("/images/", StringComparison.Ordinal))
             app.Logger.LogWarning("proxy-root-miss path={Path} referer={Referer} dest={Dest} site={Site} mode={Mode}",
@@ -84,7 +89,7 @@ app.Use(async (ctx, next) =>
         return;
     }
     var targetPath = path + (ctx.Request.QueryString.HasValue ? ctx.Request.QueryString.Value : "");
-    await ProxyToAccountAsync(ctx, accountId.Value, targetPath);
+    await ProxyToAccountAsync(ctx, owner.Value.Id, owner.Value.Host, targetPath);
 });
 
 app.Use(async (ctx, next) =>
@@ -140,10 +145,9 @@ object ToAccountView(Account a)
     }
     var hasImage = b64 is not null;
     // 从落盘 Cookie 快速判断登录态，避免为每个账号初始化会话/代理桥
+    // （落盘是 JSON 行格式，旧代码按 TSV 查，界面永远显示未登录）
     var cf = Path.Combine(state.DataRoot, "profiles", "acct_" + a.Id, "cookies.txt");
-    bool logged;
-    try { logged = File.Exists(cf) && File.ReadLines(cf).Any(l => l.StartsWith(CookieProbe.AuthCookieName + "\t")); }
-    catch { logged = false; }
+    var logged = CookieFile.HasAuthCookie(cf);
     return new
     {
         id = a.Id, name = a.Name, avatar = a.Avatar, proxy = a.Proxy, forceProxy = a.ForceProxy,
@@ -380,25 +384,16 @@ app.MapPost("/api/credentials/export", (ExportReq req) =>
         };
         var p = state.AvatarPath(a.Id);
         if (File.Exists(p)) ca.AvatarImage = File.ReadAllBytes(p);
-        // Cookies
+        // Cookies（JSON 行/旧 TSV 都能读；此前只按 TSV 解析，导出包里没有登录态）
         var cf = Path.Combine(state.DataRoot, "profiles", "acct_" + a.Id, "cookies.txt");
-        if (File.Exists(cf))
+        var list = CookieFile.Read(cf).Select(c => new CredentialCookie
         {
-            var list = new List<CredentialCookie>();
-            foreach (var line in File.ReadAllLines(cf))
-            {
-                var parts = line.Split('\t');
-                if (parts.Length < 2) continue;
-                list.Add(new CredentialCookie
-                {
-                    Name = parts[0], Value = parts[1],
-                    Domain = parts.Length > 2 ? parts[2] : ".muse.ai",
-                    Path = parts.Length > 3 ? parts[3] : "/",
-                });
-            }
-            ca.Cookies = list;
-            ca.CookiesCaptured = list.Count > 0;
-        }
+            Name = c.N, Value = c.V,
+            Domain = string.IsNullOrEmpty(c.D) ? ".muse.ai" : c.D,
+            Path = string.IsNullOrEmpty(c.P) ? "/" : c.P,
+        }).ToList();
+        ca.Cookies = list;
+        ca.CookiesCaptured = list.Count > 0;
         bundle.Accounts.Add(ca);
     }
     var bytes = CredentialArchive.Encrypt(bundle, password);
@@ -431,12 +426,12 @@ app.MapPost("/api/credentials/import", async (HttpRequest request) =>
                 await File.WriteAllBytesAsync(state.AvatarPath(id), ca.AvatarImage);
             if (ca.Cookies.Count > 0)
             {
-                var sb = new StringBuilder();
-                foreach (var c in ca.Cookies)
-                    sb.Append(c.Name).Append('\t').Append(c.Value).Append('\t').Append(c.Domain).Append('\t').Append(c.Path).Append('\n');
                 var dir = Path.Combine(state.DataRoot, "profiles", "acct_" + id);
-                Directory.CreateDirectory(dir);
-                await File.WriteAllTextAsync(Path.Combine(dir, "cookies.txt"), sb.ToString(), Encoding.UTF8);
+                CookieFile.WriteAtomic(Path.Combine(dir, "cookies.txt"),
+                    CookieFile.Serialize(ca.Cookies.Select(c => new PersistedCookie
+                    {
+                        N = c.Name, V = c.Value, D = c.Domain, P = c.Path,
+                    })));
             }
         }
         return Results.Json(Ok(true, $"已导入 {bundle.Accounts.Count} 个账号"));
@@ -1192,22 +1187,30 @@ app.Map("/muse/{id:long}/{**path}", async ctx =>
         return;
     }
     var path = ctx.Request.RouteValues["path"]?.ToString() ?? "";
-    var targetPath = "/" + path;
+    // /muse/{id}/... 主站；/muse/{id}/@/{host}/... 白名单认证域名（auth.muse.ai 等）
+    if (!UpstreamProxy.TryParseAccountPath(id, path, out _, out var host, out var targetPath, out _))
+    {
+        ctx.Response.StatusCode = 404;
+        await ctx.Response.WriteAsync("上游域名不在代理白名单内");
+        return;
+    }
     if (ctx.Request.QueryString.HasValue) targetPath += ctx.Request.QueryString.Value;
-    await ProxyToAccountAsync(ctx, id, targetPath);
+    await ProxyToAccountAsync(ctx, id, host, targetPath);
 });
 
-// 按账号 ID 转发到上游（/muse/{id}/** 与根路径 Referer 兜底共用）
-async Task ProxyToAccountAsync(HttpContext ctx, long id, string targetPath,
-    string? accountPrefix = null, bool setAccountCookie = true)
+// 按账号转发到上游域名（/muse/{id}/** 与根路径 Referer 兜底共用）
+async Task ProxyToAccountAsync(HttpContext ctx, long id, string host, string targetPath)
 {
-    var prefix = accountPrefix ?? ("/muse/" + id);
-    var cacheKey = ctx.Request.Method == "GET" && targetPath.StartsWith("/_next/static/immutable/", StringComparison.Ordinal)
-        ? id + "|" + targetPath : null;
+    var origin = UpstreamProxy.OriginForHost(host);
+    var isMainHost = UpstreamProxy.PrefixForHost(id, host) == UpstreamProxy.AccountPrefix(id);
+    var cacheKey = isMainHost && ctx.Request.Method == "GET"
+        && targetPath.StartsWith("/_next/static/immutable/", StringComparison.Ordinal)
+        ? targetPath : null;
     if (cacheKey is not null && staticChunkCache.TryGetValue(cacheKey, out var cached))
     {
         ctx.Response.StatusCode = 200;
         ctx.Response.ContentType = cached.ContentType;
+        ctx.Response.Headers["Cache-Control"] = "public, max-age=31536000, immutable";
         await ctx.Response.Body.WriteAsync(cached.Bytes);
         return;
     }
@@ -1220,74 +1223,119 @@ async Task ProxyToAccountAsync(HttpContext ctx, long id, string targetPath,
         return;
     }
 
-    // WebSocket 升级：muse.ai 语音/实时聊天可能用到
+    // WebSocket 升级：语音/实时聊天
     if (ctx.WebSockets.IsWebSocketRequest)
     {
-        await ProxyWebSocketAsync(ctx, session, id, targetPath);
+        await ProxyWebSocketAsync(ctx, session, origin, host, targetPath);
         return;
     }
 
+    HttpResponseMessage? upstream = null;
     try
     {
-        var upstream = await session.SendAsync(new HttpMethod(ctx.Request.Method), targetPath,
-            ctx.Request.Body, ctx.Request.Headers, ctx.RequestAborted);
+        var target = new Uri(origin + targetPath);
+        upstream = await session.SendAsync(new HttpMethod(ctx.Request.Method), target,
+            ctx.Request.Body, ctx.Request.ContentLength, ctx.Request.Headers, ctx.RequestAborted);
 
-        if (upstream.Headers.TryGetValues("Set-Cookie", out var setCookies))
+        var hasSetCookie = upstream.Headers.TryGetValues("Set-Cookie", out var setCookies);
+        if (hasSetCookie)
         {
-            foreach (var sc in setCookies)
+            // 只记 Cookie 名与域名，不记值；登录链路排查靠它定位哪一跳丢了登录态
+            foreach (var sc in setCookies!)
             {
-                var semi = sc.IndexOf(';');
-                var pair = semi >= 0 ? sc[..semi] : sc;
+                var pair = sc.Split(';')[0];
                 var eq = pair.IndexOf('=');
-                var cname = eq > 0 ? pair[..eq] : pair;
-                var attrs = semi >= 0 ? sc[(semi + 1)..] : "";
-                app.Logger.LogWarning("proxy-set-cookie path={Path} name={Name} len={Len} attrs={Attrs}",
-                    targetPath, cname, eq > 0 ? pair.Length - eq - 1 : 0, attrs);
+                app.Logger.LogInformation("proxy-set-cookie host={Host} path={Path} name={Name}",
+                    host, targetPath.Split('?')[0], eq > 0 ? pair[..eq] : pair);
             }
+            // 登录态一到手立刻落盘，不要等流式响应结束
+            session.PersistCookies();
+        }
+        if ((int)upstream.StatusCode is >= 300 and < 400
+            && upstream.Headers.Location is { } location)
+        {
+            app.Logger.LogInformation("proxy-redirect host={Host} status={Status} locationHost={LocationHost}",
+                host, (int)upstream.StatusCode,
+                location.IsAbsoluteUri ? location.Host : "(relative)");
         }
 
         ctx.Response.StatusCode = (int)upstream.StatusCode;
-        ProxyResponseRewriter.SanitizeResponseHeaders(upstream, ctx, prefix);
+        ProxyResponseRewriter.SanitizeResponseHeaders(upstream, ctx, id, host);
 
         var ct = upstream.Content.Headers.ContentType?.ToString();
         var isHtml = ct?.Contains("text/html", StringComparison.OrdinalIgnoreCase) == true;
-        // 记录当前页面所属账号：供根相对资源请求在缺少 /muse/{id} Referer 时（如 CSS 内 url()、preload）兜底归位
-        if (isHtml && setAccountCookie)
-            ctx.Response.Headers.Append("Set-Cookie", $"muse_web_acct={id}; Path=/; SameSite=Lax; Max-Age=2592000");
-        var inject = new InjectSettings(
-            DarkTheme: state.IsDarkTheme,
-            AutoApproveLevel: state.AutoApproveLevel,
-            TaskProbeEnabled: state.TaskBoardEnabled);
+        // 记录当前页面所属账号与域名：根相对请求缺 Referer 时（如 CSS 内 url()）兜底归位
+        if (isHtml)
+            ctx.Response.Headers.Append("Set-Cookie",
+                $"muse_web_acct={id}|{host}; Path=/; SameSite=Lax; Max-Age=2592000");
+        if (!string.IsNullOrEmpty(ct)) ctx.Response.ContentType = ct;
 
-        if (isHtml || ct?.Contains("text/css", StringComparison.OrdinalIgnoreCase) == true
-            || ct?.Contains("javascript", StringComparison.OrdinalIgnoreCase) == true
-            || ct?.Contains("application/json", StringComparison.OrdinalIgnoreCase) == true)
+        if (ctx.Request.Method == "HEAD"
+            || upstream.StatusCode is System.Net.HttpStatusCode.NoContent
+                or System.Net.HttpStatusCode.NotModified)
         {
-            var (bytes, outCt) = await ProxyResponseRewriter.RewriteBodyAsync(
-                await upstream.Content.ReadAsStreamAsync(), ct, prefix, inject);
+            return;
+        }
+
+        if (isHtml)
+        {
+            var inject = new InjectSettings(
+                DarkTheme: state.IsDarkTheme,
+                AutoApproveLevel: state.AutoApproveLevel,
+                TaskProbeEnabled: state.TaskBoardEnabled);
+            var intendedPath = targetPath.Split('?')[0];
+            var (bytes, outCt) = await ProxyResponseRewriter.RewriteHtmlAsync(
+                await upstream.Content.ReadAsStreamAsync(), ct, id, host, intendedPath, inject);
             ctx.Response.ContentType = outCt;
-            if (cacheKey is not null && upstream.StatusCode == System.Net.HttpStatusCode.OK && bytes.Length < 5_000_000)
-                staticChunkCache[cacheKey] = (bytes, outCt);
+            await ctx.Response.Body.WriteAsync(bytes);
+        }
+        else if (cacheKey is not null && upstream.StatusCode == System.Net.HttpStatusCode.OK)
+        {
+            // immutable chunk：整包读入缓存，后续刷新/重试直接命中，避免 ChunkLoadError
+            var bytes = await upstream.Content.ReadAsByteArrayAsync(ctx.RequestAborted);
+            if (bytes.Length < 5_000_000)
+                staticChunkCache[cacheKey] = (bytes, ct ?? "application/octet-stream");
             await ctx.Response.Body.WriteAsync(bytes);
         }
         else
         {
-            if (!string.IsNullOrEmpty(ct)) ctx.Response.ContentType = ct;
-            await upstream.Content.CopyToAsync(ctx.Response.Body);
+            // 其余全部流式透传并逐块刷新：JSON 接口、SSE 流式聊天、媒体都不整包缓冲
+            await using var body = await upstream.Content.ReadAsStreamAsync();
+            var buffer = new byte[16 * 1024];
+            int read;
+            while ((read = await body.ReadAsync(buffer, ctx.RequestAborted)) > 0)
+            {
+                await ctx.Response.Body.WriteAsync(buffer.AsMemory(0, read), ctx.RequestAborted);
+                await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+            }
         }
-        session.PersistCookies();
+    }
+    catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+    {
+        // 浏览器主动断开（切账号/刷新），不是代理故障
     }
     catch (Exception ex)
     {
-        if (cacheKey is not null && staticChunkCache.TryGetValue(cacheKey, out var cachedFallback))
+        if (cacheKey is not null && staticChunkCache.TryGetValue(cacheKey, out var cachedFallback)
+            && !ctx.Response.HasStarted)
         {
             ctx.Response.StatusCode = 200;
             ctx.Response.ContentType = cachedFallback.ContentType;
             await ctx.Response.Body.WriteAsync(cachedFallback.Bytes);
             return;
         }
-        ctx.Response.StatusCode = 502;
-        await ctx.Response.WriteAsync("代理请求失败: " + ex.Message);
+        app.Logger.LogWarning("proxy-failed host={Host} path={Path} error={Error}",
+            host, targetPath.Split('?')[0],
+            ex.Message + (ex.InnerException is null ? "" : " <- " + ex.InnerException.Message));
+        if (!ctx.Response.HasStarted)
+        {
+            ctx.Response.StatusCode = 502;
+            await ctx.Response.WriteAsync("代理请求失败: " + ex.Message);
+        }
+    }
+    finally
+    {
+        upstream?.Dispose();
     }
 }
 
@@ -1306,14 +1354,19 @@ static bool LooksLikeSiteResource(HttpRequest req, string path)
     return dest is "script" or "style" or "image" or "font" or "worker" or "audio" or "video";
 }
 
-static long? TryGetAccountIdFromCookie(HttpRequest req)
+static (long Id, string Host)? TryGetAccountFromCookie(HttpRequest req)
 {
-    if (!req.Cookies.TryGetValue("muse_web_acct", out var v)) return null;
-    return long.TryParse(v, out var id) ? id : null;
+    if (!req.Cookies.TryGetValue("muse_web_acct", out var v) || string.IsNullOrEmpty(v)) return null;
+    var parts = v.Split('|', 2);
+    if (!long.TryParse(parts[0], out var id)) return null;
+    var host = parts.Length > 1 && UpstreamProxy.IsAllowedHost(parts[1])
+        ? parts[1].ToLowerInvariant() : UpstreamProxy.MuseHost;
+    return (id, host);
 }
 
-// 从同源 Referer（http://host/muse/{id}/...）解析账号 ID；非同源/无 Referer 返回 null
-static long? TryGetAccountIdFromReferer(HttpRequest req)
+// 从同源 Referer（http://host/muse/{id}/... 或 /muse/{id}/@/{upstreamHost}/...）
+// 解析账号 ID 与页面所属上游域名；非同源/无 Referer 返回 null
+static (long Id, string Host)? TryGetAccountFromReferer(HttpRequest req)
 {
     var referer = req.Headers.Referer.ToString();
     if (string.IsNullOrEmpty(referer)) return null;
@@ -1323,60 +1376,100 @@ static long? TryGetAccountIdFromReferer(HttpRequest req)
     var p = uri.AbsolutePath;
     const string prefix = "/muse/";
     if (!p.StartsWith(prefix, StringComparison.Ordinal)) return null;
-    var rest = p.Substring(prefix.Length);
+    var rest = p[prefix.Length..];
     var slash = rest.IndexOf('/');
-    var idText = slash >= 0 ? rest.Substring(0, slash) : rest;
-    return long.TryParse(idText, out var id) ? id : null;
+    var idText = slash >= 0 ? rest[..slash] : rest;
+    if (!long.TryParse(idText, out var id)) return null;
+    var afterId = slash >= 0 ? rest[(slash + 1)..] : "";
+    if (!UpstreamProxy.TryParseAccountPath(id, afterId, out _, out var upstreamHost, out _, out _))
+        return null;
+    return (id, upstreamHost);
 }
 
-async Task ProxyWebSocketAsync(HttpContext ctx, BrowserSession session, long id, string targetPath)
+async Task ProxyWebSocketAsync(HttpContext ctx, BrowserSession session,
+    string origin, string host, string targetPath)
 {
-    // 由于浏览器到我们服务端是 WebSocket，服务端到 muse.ai 也需 WebSocket。
-    // 这里用 ClientWebSocket 建立上游连接并双向转发。
+    // 浏览器到我们服务端是 WebSocket，服务端到上游也建 WebSocket，
+    // 并复用账号隔离 Cookie 与账号代理出口（此前直连且无代理，配了代理的账号必失败）。
     using var clientWs = new System.Net.WebSockets.ClientWebSocket();
-    clientWs.Options.SetRequestHeader("User-Agent",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36");
-    var cookieHeader = session.GetCookieHeader();
+    var ua = ctx.Request.Headers.UserAgent.ToString();
+    clientWs.Options.SetRequestHeader("User-Agent", string.IsNullOrEmpty(ua)
+        ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"
+        : ua);
+    var acceptLanguage = ctx.Request.Headers.AcceptLanguage.ToString();
+    if (!string.IsNullOrEmpty(acceptLanguage))
+        clientWs.Options.SetRequestHeader("Accept-Language", acceptLanguage);
+    var pageOrigin = UpstreamProxy.RefererToUpstream(
+        ctx.Request.Headers.Referer.ToString(), session.AccountId)?.PageOrigin ?? origin;
+    clientWs.Options.SetRequestHeader("Origin", pageOrigin);
+    var target = new Uri(origin + targetPath);
+    var cookieHeader = session.GetCookieHeader(target);
     if (!string.IsNullOrEmpty(cookieHeader))
         clientWs.Options.SetRequestHeader("Cookie", cookieHeader);
-    var wsBase = BrowserSession.MuseOrigin.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-        ? "wss://" + BrowserSession.MuseOrigin.Substring("https://".Length)
-        : BrowserSession.MuseOrigin.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-            ? "ws://" + BrowserSession.MuseOrigin.Substring("http://".Length)
-            : BrowserSession.MuseOrigin;
-    var wsUri = new Uri(wsBase + targetPath);
+    if (session.ProxyBridge is { } bridge)
+    {
+        var proxy = new WebProxy(bridge.Address)
+        {
+            Credentials = new NetworkCredential(bridge.Username, bridge.Password),
+        };
+        clientWs.Options.Proxy = proxy;
+    }
+    foreach (var protocol in ctx.WebSockets.WebSocketRequestedProtocols)
+        clientWs.Options.AddSubProtocol(protocol);
+
+    var wsScheme = origin.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? "wss://"
+        : origin.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? "ws://" : "";
+    var wsUri = new Uri(wsScheme + origin[(origin.IndexOf("://", StringComparison.Ordinal) + 3)..] + targetPath);
     try
     {
         await clientWs.ConnectAsync(wsUri, ctx.RequestAborted);
     }
-    catch
+    catch (Exception ex)
     {
+        app.Logger.LogWarning("proxy-websocket-failed host={Host} path={Path} error={Error}",
+            host, targetPath.Split('?')[0], ex.Message);
         ctx.Response.StatusCode = 502;
         return;
     }
-    var serverWs = await ctx.WebSockets.AcceptWebSocketAsync();
+    using var serverWs = await ctx.WebSockets.AcceptWebSocketAsync(clientWs.SubProtocol);
     await PumpWebSocket(serverWs, clientWs, ctx.RequestAborted);
 }
 
 static async Task PumpWebSocket(System.Net.WebSockets.WebSocket a,
     System.Net.WebSockets.WebSocket b, CancellationToken ct)
 {
+    using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
     async Task Copy(System.Net.WebSockets.WebSocket from, System.Net.WebSockets.WebSocket to)
     {
         var buf = new byte[64 * 1024];
         try
         {
-            while (!ct.IsCancellationRequested && from.State == System.Net.WebSockets.WebSocketState.Open)
+            while (!linked.IsCancellationRequested
+                   && from.State == System.Net.WebSockets.WebSocketState.Open)
             {
-                var r = await from.ReceiveAsync(new ArraySegment<byte>(buf), ct);
+                var r = await from.ReceiveAsync(new ArraySegment<byte>(buf), linked.Token);
                 if (r.MessageType == System.Net.WebSockets.WebSocketMessageType.Close) break;
-                await to.SendAsync(new ArraySegment<byte>(buf, 0, r.Count), r.MessageType, r.EndOfMessage, ct);
+                await to.SendAsync(new ArraySegment<byte>(buf, 0, r.Count),
+                    r.MessageType, r.EndOfMessage, linked.Token);
             }
         }
         catch { }
+        finally
+        {
+            // 任一方向结束就收尾另一方向，避免半开连接挂住
+            try { linked.Cancel(); } catch { }
+            try
+            {
+                if (to.State == System.Net.WebSockets.WebSocketState.Open)
+                    await to.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure,
+                        null, CancellationToken.None);
+            }
+            catch { }
+        }
     }
     await Task.WhenAll(Copy(a, b), Copy(b, a));
 }
+
 
 // ==================== SPA fallback ====================
 

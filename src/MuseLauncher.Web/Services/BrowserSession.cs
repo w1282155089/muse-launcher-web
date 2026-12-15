@@ -1,23 +1,21 @@
 using System.Net;
-using System.Net.Http.Headers;
-using System.Text;
-using System.Text.Json;
 using MuseLauncher.Core;
 
 namespace MuseLauncher.Web.Services;
 
 /// <summary>
 /// 单个账号的隔离浏览环境：
-/// - 独立 CookieContainer（登录态隔离，落盘持久化，重启后仍在）
-/// - 独立 HttpClient；若账号配置了代理，则启动 Core.LoopbackProxyBridge 并让 HttpClient 走该回环端口
-/// - 转发 muse.ai 响应时重写 URL/剥离嵌入限制头/注入功能脚本
-/// 对应原生版的「每账号独立 WebView Profile + 独立代理」。
+/// - 独立 CookieContainer（登录态隔离，落盘持久化，重启后仍在），覆盖主站与
+///   认证相关域名（auth.muse.ai / Meta / Facebook / Google / Apple），与原生版
+///   「每账号独立 WebView Profile」等价
+/// - 独立 HttpClient；若账号配置了代理，则启动 Core.LoopbackProxyBridge 并让
+///   HttpClient 与 WebSocket 都走该回环端口
 /// </summary>
 public sealed class BrowserSession : IAsyncDisposable
 {
-    /// <summary>上游站点源；默认 muse.ai，可通过环境变量 MUSEL_MUSE_ORIGIN 指向本地测试服务。</summary>
-    public static readonly string MuseOrigin =
-        (Environment.GetEnvironmentVariable("MUSEL_MUSE_ORIGIN") ?? "https://muse.ai").Trim().TrimEnd('/');
+    /// <summary>上游主站源；默认 muse.ai，可通过环境变量 MUSEL_MUSE_ORIGIN 指向本地测试服务。</summary>
+    public static string MuseOrigin => UpstreamProxy.MuseOrigin;
+
     public long AccountId { get; }
     public string ProxySnapshot { get; }
 
@@ -27,9 +25,11 @@ public sealed class BrowserSession : IAsyncDisposable
     private LoopbackProxyBridge? bridge;
     private HttpClient http = null!;
     private readonly object cookieGate = new();
-    // muse.ai 首屏会并发加载上百个 chunk，代理节点在高压下容易返回 502；
+    private readonly object persistGate = new();
+    private string? lastPersisted;
+    // 首屏会并发加载上百个 chunk，代理节点在高压下容易返回 502；
     // 限制单账号并发并配合下面的重试，避免整页 ChunkLoadError。
-    private readonly SemaphoreSlim requestGate = new(6);
+    private readonly SemaphoreSlim requestGate = new(12);
     private bool disposed;
 
     /// <param name="effectiveProxy">账号实际生效的代理（账号自身配置，或继承的全局代理）。为空则跟随系统网络。</param>
@@ -47,7 +47,7 @@ public sealed class BrowserSession : IAsyncDisposable
     {
         var handler = new HttpClientHandler
         {
-            AllowAutoRedirect = false, // 由代理层逐跳处理，避免跨域 Cookie 丢失
+            AllowAutoRedirect = false, // 由代理层逐跳处理，跨域跳转也留在服务端会话内
             UseCookies = true,
             CookieContainer = cookies,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
@@ -73,6 +73,10 @@ public sealed class BrowserSession : IAsyncDisposable
         http.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
     }
 
+    /// <summary>账号代理桥（WebSocket 上游连接复用同一出口）；未配代理时为 null。</summary>
+    public (Uri Address, string Username, string Password)? ProxyBridge =>
+        bridge is null ? null : (bridge.Address, bridge.Username, bridge.Password);
+
     /// <summary>是否已登录（基于 muse.ai 会话 cookie，与原生版一致）。</summary>
     public bool IsLoggedIn()
     {
@@ -87,32 +91,34 @@ public sealed class BrowserSession : IAsyncDisposable
             return cookies.GetCookies(new Uri(MuseOrigin)).Cast<Cookie>().Select(c => c.Name).ToList();
     }
 
-    /// <summary>拼出 Cookie 请求头（供 WebSocket 等非 HttpClient 通道复用隔离登录态）。</summary>
-    public string GetCookieHeader()
+    /// <summary>拼出某上游地址的 Cookie 请求头（供 WebSocket 等非 HttpClient 通道复用隔离登录态）。</summary>
+    public string GetCookieHeader(Uri target)
     {
         lock (cookieGate)
         {
-            var list = cookies.GetCookies(new Uri(MuseOrigin)).Cast<Cookie>().ToList();
+            var list = cookies.GetCookies(target).Cast<Cookie>().ToList();
             return string.Join("; ", list.Select(c => c.Name + "=" + c.Value));
         }
     }
 
-    private string RewriteUpstreamReferer(string referer)
+    /// <summary>供前端读取当前主题 Cookie 值，生成同步脚本时保留其余字段。</summary>
+    public string? GetThemeCookieValue()
     {
-        var marker = "/muse/" + AccountId;
-        var idx = referer.IndexOf(marker, StringComparison.Ordinal);
-        if (idx < 0) return MuseOrigin + "/";
-        var rest = referer.Substring(idx + marker.Length);
-        if (rest.Length == 0 || rest[0] != '/') rest = "/" + rest;
-        return MuseOrigin + rest;
+        lock (cookieGate)
+            return cookies.GetCookies(new Uri(MuseOrigin)).Cast<Cookie>()
+                .FirstOrDefault(c => c.Name == ThemeHelper.ThemeCookieName)?.Value;
     }
 
-    /// <summary>转发请求到 muse.ai。targetPath 以 / 开头，可含 query。</summary>
-    public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string targetPath,
-        Stream? body, IHeaderDictionary requestHeaders, CancellationToken ct)
+    /// <summary>
+    /// 转发请求到上游。target 为完整上游地址（主站或白名单认证域名）。
+    /// body/contentLength 来自浏览器请求；GET/HEAD 不带 body，幂等请求可重试。
+    /// </summary>
+    public async Task<HttpResponseMessage> SendAsync(HttpMethod method, Uri target,
+        Stream? body, long? contentLength, IHeaderDictionary requestHeaders, CancellationToken ct)
     {
         EnsureNotDisposed();
-        var idempotent = body is null && (method == HttpMethod.Get || method == HttpMethod.Head);
+        var hasBody = HasBody(method, contentLength, requestHeaders);
+        var idempotent = !hasBody && (method == HttpMethod.Get || method == HttpMethod.Head);
         const int maxAttempts = 5;
         for (var attempt = 1; ; attempt++)
         {
@@ -123,7 +129,8 @@ public sealed class BrowserSession : IAsyncDisposable
                 await requestGate.WaitAsync(ct);
                 try
                 {
-                    resp = await SendOnceAsync(method, targetPath, body, requestHeaders, ct);
+                    resp = await SendOnceAsync(method, target, hasBody ? body : null,
+                        contentLength, requestHeaders, ct);
                 }
                 finally { requestGate.Release(); }
                 // 代理链路瞬时故障（502/503/504，常见于并发加载大量 chunk 时上游节点抖动）同样重试
@@ -148,36 +155,56 @@ public sealed class BrowserSession : IAsyncDisposable
         }
     }
 
-    private async Task<HttpResponseMessage> SendOnceAsync(HttpMethod method, string targetPath,
-        Stream? body, IHeaderDictionary requestHeaders, CancellationToken ct)
+    private static bool HasBody(HttpMethod method, long? contentLength, IHeaderDictionary headers)
     {
-        var uri = new Uri(MuseOrigin + targetPath);
-        var req = new HttpRequestMessage(method, uri);
+        if (contentLength is > 0) return true;
+        if (headers.ContainsKey("Transfer-Encoding")) return true;
+        // 空表单 POST 等：浏览器明确给了 Content-Length: 0，上游也要收到同样的语义
+        return contentLength == 0
+            && method != HttpMethod.Get && method != HttpMethod.Head && method != HttpMethod.Options;
+    }
+
+    private async Task<HttpResponseMessage> SendOnceAsync(HttpMethod method, Uri target,
+        Stream? body, long? contentLength, IHeaderDictionary requestHeaders, CancellationToken ct)
+    {
+        var req = new HttpRequestMessage(method, target);
         if (body is not null)
         {
             req.Content = new StreamContent(body);
-            // 保留原始长度与内容类型，避免上游收到无 Content-Length / Content-Type 的请求
-            var cl = requestHeaders.ContentLength;
-            if (cl.HasValue) req.Content.Headers.ContentLength = cl.Value;
+            if (contentLength.HasValue) req.Content.Headers.ContentLength = contentLength.Value;
             if (requestHeaders.TryGetValue("Content-Type", out var ctv) && ctv.Count > 0)
                 req.Content.Headers.TryAddWithoutValidation("Content-Type", ctv.ToString());
             if (requestHeaders.TryGetValue("Content-Encoding", out var cev) && cev.Count > 0)
                 req.Content.Headers.TryAddWithoutValidation("Content-Encoding", cev.ToString());
         }
+        else if (HasBody(method, contentLength, requestHeaders))
+        {
+            req.Content = new ByteArrayContent(Array.Empty<byte>());
+            if (requestHeaders.TryGetValue("Content-Type", out var ctv) && ctv.Count > 0)
+                req.Content.Headers.TryAddWithoutValidation("Content-Type", ctv.ToString());
+        }
 
-        // 仅对顶层页面导航剔除 Fetch Metadata（muse.ai 看到 Sec-Fetch-Mode: navigate 时会把未登录用户
-        // 307 重定向到 auth.muse.ai 的 Meta 跨域登录流程）；XHR/fetch 等子请求保留原样，否则上游会因
-        // 缺少 Sec-Fetch-Site 等 CSRF 校验信息返回 403（例如 /api/auth/native/restart）。
+        // 顶层页面导航剔除 Fetch Metadata：muse.ai 看到 Sec-Fetch-Mode: navigate 时会把
+        // 未登录用户 307 到 auth.muse.ai 的跨域登录流程（在 iframe 里容易被帧检测拦下），
+        // 剔除后主站直接给出站内登录界面；登录按钮/API 触发的跨域跳转则由多域名代理接住。
+        // XHR/fetch 等子请求保留原样，否则上游会因缺少 Sec-Fetch-Site 等 CSRF 信息返回 403。
         var isNavigation = requestHeaders.TryGetValue("Sec-Fetch-Mode", out var sfm)
                            && sfm.ToString().Equals("navigate", StringComparison.OrdinalIgnoreCase);
 
-        // 透传客户端请求头（剔除 hop-by-hop / 主机相关）
+        var upstreamReferer = UpstreamProxy.RefererToUpstream(
+            requestHeaders.TryGetValue("Referer", out var refv) ? refv.ToString() : null, AccountId);
+        var pageOrigin = upstreamReferer?.PageOrigin ?? (target.Scheme + "://" + target.Authority);
+
+        // 透传客户端请求头（剔除 hop-by-hop / 主机相关 / 会让响应变形的编码协商）
         foreach (var h in requestHeaders)
         {
             if (IsHopByHop(h.Key)) continue;
             if (isNavigation && h.Key.StartsWith("Sec-Fetch-", StringComparison.OrdinalIgnoreCase)) continue;
             if (h.Key.Equals("Host", StringComparison.OrdinalIgnoreCase)) continue;
             if (h.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase)) continue; // 用隔离容器
+            // 浏览器会声明 zstd 等服务端解不了的编码；转发过去上游回 zstd，
+            // 代理再剥掉 Content-Encoding，页面就成了乱码。让 HttpClient 自己协商。
+            if (h.Key.Equals("Accept-Encoding", StringComparison.OrdinalIgnoreCase)) continue;
             if (h.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) ||
                 h.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) ||
                 h.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) continue; // 已写入 req.Content.Headers
@@ -185,14 +212,14 @@ public sealed class BrowserSession : IAsyncDisposable
             if (string.IsNullOrEmpty(joined)) continue;
             if (h.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase))
             {
-                // 页面经本地代理访问，浏览器 Origin 是代理域；还原为上游源，避免 CSRF/源校验拒绝
-                req.Headers.TryAddWithoutValidation("Origin", MuseOrigin);
+                // 页面经本地代理访问，浏览器 Origin 是代理域；还原为页面真实源，避免 CSRF/源校验拒绝
+                req.Headers.TryAddWithoutValidation("Origin", pageOrigin);
                 continue;
             }
             if (h.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase))
             {
-                // 还原 Referer 并去掉 /muse/{id} 前缀，让站点认为请求来自自身页面
-                req.Headers.TryAddWithoutValidation("Referer", RewriteUpstreamReferer(joined));
+                req.Headers.TryAddWithoutValidation("Referer",
+                    upstreamReferer?.RefererUrl ?? pageOrigin + "/");
                 continue;
             }
             req.Headers.TryAddWithoutValidation(h.Key, joined);
@@ -201,19 +228,19 @@ public sealed class BrowserSession : IAsyncDisposable
             req.Headers.TryAddWithoutValidation("User-Agent", http.DefaultRequestHeaders.UserAgent.ToString());
 
         var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-        StoreSetCookies(resp);
+        StoreSetCookies(resp, target);
         return resp;
     }
 
     /// <summary>
     /// 手动解析并写入 Set-Cookie：.NET 的 CookieContainer 会对含未知属性（如 Partitioned）或特殊字符的
-    /// Set-Cookie 直接丢弃，导致登录态（hatch_sess）偶发丢失。这里做兜底解析，已知属性逐一映射，未知属性忽略。
+    /// Set-Cookie 直接丢弃，导致登录态偶发丢失。这里按请求域名兜底解析，已知属性逐一映射，未知属性忽略；
+    /// 跨域登录时 auth.muse.ai / facebook.com 等域名的 Cookie 同样进隔离容器。
     /// </summary>
-    void StoreSetCookies(HttpResponseMessage resp)
+    void StoreSetCookies(HttpResponseMessage resp, Uri requestUri)
     {
         if (!resp.Headers.TryGetValues("Set-Cookie", out var values)) return;
-        var origin = new Uri(MuseOrigin);
-        var host = origin.Host;
+        var host = requestUri.Host;
         foreach (var raw in values)
         {
             try
@@ -224,7 +251,7 @@ public sealed class BrowserSession : IAsyncDisposable
                 if (eq <= 0) continue;
                 var name = nv[..eq].Trim();
                 var value = nv[(eq + 1)..].Trim();
-                if (name.Length == 0) continue;
+                if (name.Length == 0 || value.Length > 16384) continue;
 
                 string? domain = null;
                 var path = "/";
@@ -261,19 +288,16 @@ public sealed class BrowserSession : IAsyncDisposable
                         case "httponly":
                             httpOnly = true;
                             break;
-                        case "samesite":
-                            break; // CookieContainer 不区分 SameSite，忽略
-                        // 其余属性（Priority、Partitioned、Version 等）忽略
+                        // SameSite / Priority / Partitioned 等 CookieContainer 不区分，忽略
                     }
                 }
 
-                var d = (domain ?? host).TrimStart('.');
+                var d = (domain ?? host).TrimStart('.').ToLowerInvariant();
                 var h = host.ToLowerInvariant();
-                if (!(h == d.ToLowerInvariant() || h.EndsWith("." + d.ToLowerInvariant()))) continue;
-                if (value.Length > 4000) continue;
+                // 只接受本域名或其父域的 Cookie，且必须在代理白名单内
+                if (!(h == d || h.EndsWith("." + d, StringComparison.Ordinal))) continue;
+                if (!UpstreamProxy.IsAllowedHost(d) && d != h) continue;
 
-                // 注意：Cookie(name, value, path, domain) 的参数顺序是 path 在 domain 前，
-                // 之前把 domain/path 传反导致 CookieException 被吞、Cookie 从未写入容器/磁盘（刷新/切代理即掉登录）
                 var c = new Cookie(name, value)
                 {
                     Domain = domain ?? host,
@@ -294,34 +318,44 @@ public sealed class BrowserSession : IAsyncDisposable
         }
     }
 
-    /// <summary>把站点 Set-Cookie 写回隔离容器（ASP.NET 的 HttpClientHandler 已自动写入，这里做持久化兜底）。</summary>
+    /// <summary>
+    /// 把隔离容器里的 Cookie 落盘（主站 + 认证域名）。内容没变时跳过写盘，
+    /// 避免每个 chunk 请求都并发写同一个文件把登录态写坏；写盘走原子替换。
+    /// </summary>
     public void PersistCookies()
     {
         try
         {
-            var host = new Uri(MuseOrigin).Host;
-            var suffix = host.Contains('.') ? host[(host.IndexOf('.') + 1)..] : host;
-            var items = new List<string>();
+            var items = new List<PersistedCookie>();
             lock (cookieGate)
             {
                 foreach (Cookie c in cookies.GetAllCookies())
                 {
-                    if (!CookieHostMatches(c.Domain, host, suffix)) continue;
+                    var domain = (c.Domain ?? "").TrimStart('.');
+                    if (domain.Length > 0 && !UpstreamProxy.IsAllowedHost(domain)
+                        && !string.Equals(domain, UpstreamProxy.MuseHost, StringComparison.OrdinalIgnoreCase))
+                        continue;
                     if (c.Expires != DateTime.MinValue && c.Expires.ToUniversalTime() <= DateTime.UtcNow) continue;
-                    items.Add(JsonSerializer.Serialize(new PersistedCookie
+                    items.Add(new PersistedCookie
                     {
                         N = c.Name,
                         V = c.Value,
-                        D = c.Domain,
-                        P = c.Path,
+                        D = c.Domain ?? "",
+                        P = string.IsNullOrEmpty(c.Path) ? "/" : c.Path,
                         E = c.Expires == DateTime.MinValue ? 0 : new DateTimeOffset(c.Expires.ToUniversalTime()).ToUnixTimeSeconds(),
                         S = c.Secure,
                         H = c.HttpOnly,
-                    }));
+                    });
                 }
             }
-            // 无 BOM 写入，避免第一条 Cookie 名称被 BOM 污染导致重载后失效
-            File.WriteAllText(cookieFile, string.Join("\n", items), new UTF8Encoding(false));
+            items.Sort((a, b) => string.CompareOrdinal(a.D + "\t" + a.P + "\t" + a.N, b.D + "\t" + b.P + "\t" + b.N));
+            var text = CookieFile.Serialize(items);
+            lock (persistGate)
+            {
+                if (text == lastPersisted) return;
+                CookieFile.WriteAtomic(cookieFile, text);
+                lastPersisted = text;
+            }
         }
         catch (Exception ex)
         {
@@ -329,84 +363,25 @@ public sealed class BrowserSession : IAsyncDisposable
         }
     }
 
-    static bool CookieHostMatches(string domain, string host, string suffix)
-    {
-        var d = (domain ?? "").TrimStart('.').ToLowerInvariant();
-        if (d.Length == 0) return true;
-        return d == host.ToLowerInvariant() || d == suffix.ToLowerInvariant() || d.EndsWith("." + suffix.ToLowerInvariant());
-    }
-
-    sealed class PersistedCookie
-    {
-        public string N { get; set; } = "";
-        public string V { get; set; } = "";
-        public string D { get; set; } = "";
-        public string P { get; set; } = "/";
-        public long E { get; set; }
-        public bool S { get; set; }
-        public bool H { get; set; }
-    }
-
     private void LoadCookies()
     {
-        try
+        foreach (var pc in CookieFile.Read(cookieFile))
         {
-            if (!File.Exists(cookieFile)) return;
-            var text = File.ReadAllText(cookieFile, Encoding.UTF8).TrimStart('\uFEFF');
-            if (text.Length == 0) return;
-            if (text.TrimStart().StartsWith("{"))
+            try
             {
-                foreach (var line in text.Split('\n'))
+                var c = new Cookie(pc.N, pc.V)
                 {
-                    var t = line.Trim();
-                    if (!t.StartsWith("{")) continue;
-                    try
-                    {
-                        var pc = JsonSerializer.Deserialize<PersistedCookie>(t);
-                        if (pc is null || string.IsNullOrEmpty(pc.N)) continue;
-                        var c = new Cookie(pc.N, pc.V)
-                        {
-                            Domain = string.IsNullOrEmpty(pc.D) ? ".muse.ai" : pc.D,
-                            Path = string.IsNullOrEmpty(pc.P) ? "/" : pc.P,
-                            Secure = pc.S,
-                            HttpOnly = pc.H,
-                        };
-                        if (pc.E > 0) c.Expires = DateTimeOffset.FromUnixTimeSeconds(pc.E).UtcDateTime;
-                        if (c.Expires != DateTime.MinValue && c.Expires <= DateTime.UtcNow) continue;
-                        cookies.Add(c);
-                    }
-                    catch { }
-                }
-                return;
+                    Domain = string.IsNullOrEmpty(pc.D) ? ".muse.ai" : pc.D,
+                    Path = string.IsNullOrEmpty(pc.P) ? "/" : pc.P,
+                    Secure = pc.S,
+                    HttpOnly = pc.H,
+                };
+                if (pc.E > 0) c.Expires = DateTimeOffset.FromUnixTimeSeconds(pc.E).UtcDateTime;
+                if (c.Expires != DateTime.MinValue && c.Expires <= DateTime.UtcNow) continue;
+                cookies.Add(c);
             }
-            // 兼容旧版 TSV 格式（Name\tValue\tDomain\tPath）
-            foreach (var raw in text.Split('\n'))
-            {
-                var line = raw.TrimEnd('\r');
-                if (line.Length == 0) continue;
-                try
-                {
-                    var p = line.Split('\t');
-                    if (p.Length < 2 || p[0].Length == 0) continue;
-                    var c = new Cookie(p[0], p[1])
-                    {
-                        Domain = p.Length > 2 && p[2].Length > 0 ? p[2] : ".muse.ai",
-                        Path = p.Length > 3 && p[3].Length > 0 ? p[3] : "/",
-                    };
-                    cookies.Add(c);
-                }
-                catch { }
-            }
+            catch { }
         }
-        catch { }
-    }
-
-    /// <summary>供前端读取当前主题 Cookie 值，生成同步脚本时保留其余字段。</summary>
-    public string? GetThemeCookieValue()
-    {
-        lock (cookieGate)
-            return cookies.GetCookies(new Uri(MuseOrigin)).Cast<Cookie>()
-                .FirstOrDefault(c => c.Name == ThemeHelper.ThemeCookieName)?.Value;
     }
 
     private static bool IsHopByHop(string key) =>
@@ -414,8 +389,11 @@ public sealed class BrowserSession : IAsyncDisposable
         key.Equals("Proxy-Connection", StringComparison.OrdinalIgnoreCase) ||
         key.Equals("Keep-Alive", StringComparison.OrdinalIgnoreCase) ||
         key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) ||
+        key.Equals("TE", StringComparison.OrdinalIgnoreCase) ||
+        key.Equals("Trailer", StringComparison.OrdinalIgnoreCase) ||
         key.Equals("Upgrade", StringComparison.OrdinalIgnoreCase) ||
-        key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase);
+        key.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase) ||
+        key.Equals("Proxy-Authenticate", StringComparison.OrdinalIgnoreCase);
 
     private void EnsureNotDisposed()
     {
@@ -432,5 +410,6 @@ public sealed class BrowserSession : IAsyncDisposable
         {
             try { await bridge.DisposeAsync(); } catch { }
         }
+        requestGate.Dispose();
     }
 }

@@ -106,7 +106,7 @@ public sealed class SyncAccount
     public bool ForceProxy { get; set; }
     public List<string> Tags { get; set; } = new();
     public string? AvatarImageBase64 { get; set; }
-    /// <summary>cookies.txt 原文（tab 分隔 name/value/domain/path），保真恢复登录态。</summary>
+    /// <summary>cookies.txt 原文（JSON 行，兼容旧 TSV），保真恢复登录态。</summary>
     public string CookiesText { get; set; } = "";
 }
 
@@ -416,18 +416,15 @@ public sealed class WebDavSyncService
         {
             try
             {
-                var sb = new StringBuilder();
-                foreach (var line in sa.CookiesText.Split('\n'))
+                // cookies.txt 已是 JSON 行格式（兼容旧 TSV）；此前只按 TSV 解析，
+                // 云同步拉取后登录态会被整份丢弃。解析后统一写回 JSON 行。
+                var cookies = CookieFile.Parse(sa.CookiesText);
+                if (cookies.Count > 0)
                 {
-                    var parts = line.Split('\t');
-                    if (parts.Length < 2 || parts[0].Length == 0) continue;
-                    var domain = parts.Length > 2 && parts[2].Length > 0 ? parts[2] : ".muse.ai";
-                    var path = parts.Length > 3 && parts[3].Length > 0 ? parts[3] : "/";
-                    sb.Append(parts[0]).Append('\t').Append(parts[1]).Append('\t').Append(domain).Append('\t').Append(path).Append('\n');
+                    var dir = Path.Combine(state.DataRoot, "profiles", "acct_" + id);
+                    CookieFile.WriteAtomic(Path.Combine(dir, "cookies.txt"),
+                        CookieFile.Serialize(cookies));
                 }
-                var dir = Path.Combine(state.DataRoot, "profiles", "acct_" + id);
-                Directory.CreateDirectory(dir);
-                File.WriteAllText(Path.Combine(dir, "cookies.txt"), sb.ToString(), Encoding.UTF8);
             }
             catch { }
         }
