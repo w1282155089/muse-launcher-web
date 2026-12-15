@@ -178,8 +178,12 @@ public sealed class UpdateService
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(12));
-            using var resp = await _api.GetAsync(
-                $"https://api.github.com/repos/{RepoOwner}/{RepoName}/commits/{Branch}", cts.Token);
+            var bust = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            using var req = new HttpRequestMessage(HttpMethod.Get,
+                $"https://api.github.com/repos/{RepoOwner}/{RepoName}/commits/{Branch}?x={bust}");
+            req.Headers.TryAddWithoutValidation("Cache-Control", "no-cache");
+            req.Headers.TryAddWithoutValidation("Pragma", "no-cache");
+            using var resp = await _api.SendAsync(req, cts.Token);
             if (!resp.IsSuccessStatusCode) return (null, null, null);
             await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token);
             using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cts.Token);
@@ -327,8 +331,10 @@ public sealed class UpdateService
         sb.AppendLine($"$stage = {PsQuote(stage)}");
         sb.AppendLine($"$target = {PsQuote(target)}");
         // /E 覆盖同名文件，不使用 /MIR 或 /PURGE，保留运行目录里的 data（账号、Cookie、内核等）
-        sb.AppendLine("& robocopy $stage $target /E /NFL /NDL /NJH /NJS /NP /R:8 /W:1 | Out-Null");
-        sb.AppendLine("Write-Log ('robocopy exit=' + $LASTEXITCODE)");
+        sb.AppendLine("$rout = & robocopy $stage $target /E /NDL /NJH /NJS /NP /R:3 /W:1 2>&1");
+        sb.AppendLine("$rc = $LASTEXITCODE");
+        sb.AppendLine("Write-Log ('robocopy exit=' + $rc)");
+        sb.AppendLine("if ($rc -ge 8) { Write-Log ('robocopy out: ' + (($rout | Select-Object -Last 12) -join ' | ')) }");
         sb.AppendLine("$srcDll = Join-Path $stage 'MuseLauncher.Web.dll'");
         sb.AppendLine("$dstDll = Join-Path $target 'MuseLauncher.Web.dll'");
         sb.AppendLine("$ok = (Test-Path $dstDll) -and ((Get-FileHash $srcDll).Hash -eq (Get-FileHash $dstDll).Hash)");
@@ -341,17 +347,24 @@ public sealed class UpdateService
         sb.AppendLine("Write-Log ('copy ok=' + $ok + ' dllVersion=' + (Get-Item $dstDll).VersionInfo.FileVersion)");
         sb.AppendLine($"$exe = {PsQuote(exe)}");
         if (!string.IsNullOrEmpty(args)) sb.AppendLine($"$restartArgs = {PsQuote(args)}"); else sb.AppendLine("$restartArgs = ''");
-        // 用 ProcessStartInfo + UseShellExecute=false 直接 CreateProcess，避免 ShellExecute 在无交互会话下启动失败
+        // 用 cmd 包装启动并把输出重定向到 data/logs/app.log：
+        // 避免 ShellExecute 在无交互会话下失败，同时保留新进程的启动日志/报错便于排查。
+        sb.AppendLine("$cmdExe = Join-Path $env:SystemRoot 'System32\\cmd.exe'");
+        sb.AppendLine("$appLog = Join-Path $target 'data\\logs\\app.log'");
+        sb.AppendLine("if (-not (Test-Path (Split-Path $appLog))) { New-Item -ItemType Directory -Force -Path (Split-Path $appLog) | Out-Null }");
+        sb.AppendLine("$launch = '\"' + $exe + '\"'");
+        sb.AppendLine("if ($restartArgs) { $launch = $launch + ' ' + $restartArgs }");
+        sb.AppendLine("$cmdLine = '/c \"\"' + $launch + ' >> \"' + $appLog + '\" 2>&1\"'");
         sb.AppendLine("$psi = New-Object System.Diagnostics.ProcessStartInfo");
-        sb.AppendLine("$psi.FileName = $exe");
-        sb.AppendLine("$psi.Arguments = $restartArgs");
+        sb.AppendLine("$psi.FileName = $cmdExe");
+        sb.AppendLine("$psi.Arguments = $cmdLine");
         sb.AppendLine("$psi.WorkingDirectory = $target");
         sb.AppendLine("$psi.UseShellExecute = $false");
         sb.AppendLine("$psi.CreateNoWindow = $true");
         sb.AppendLine("$pr = $null");
-        sb.AppendLine("try { $pr = [System.Diagnostics.Process]::Start($psi); Write-Log ('started pid=' + $pr.Id) } catch { Write-Log ('start failed: ' + $_.Exception.Message) }");
-        sb.AppendLine("Start-Sleep -Milliseconds 1200");
-        sb.AppendLine("if ($pr) { Write-Log ('after 1.2s exited=' + $pr.HasExited + ' code=' + $(if ($pr.HasExited) { $pr.ExitCode } else { 'running' })) }");
+        sb.AppendLine("try { $pr = [System.Diagnostics.Process]::Start($psi); Write-Log ('started shell pid=' + $pr.Id + ' cmd=' + $cmdLine) } catch { Write-Log ('start failed: ' + $_.Exception.Message) }");
+        sb.AppendLine("Start-Sleep -Milliseconds 1500");
+        sb.AppendLine("if ($pr) { Write-Log ('shell after 1.5s exited=' + $pr.HasExited) }");
         sb.AppendLine("if ($ok) { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }");
         // PowerShell 5.1 读取无 BOM 的 UTF-8 会按 ANSI 解析，路径含中文时会乱码，故带 BOM 写入
         File.WriteAllText(scriptPath, sb.ToString(), new UTF8Encoding(true));
