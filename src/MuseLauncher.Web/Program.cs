@@ -55,7 +55,9 @@ app.Lifetime.ApplicationStopping.Register(() =>
 
 // WebSocket 升级必须先启用中间件，否则 AcceptWebSocketAsync 直接抛错，
 // 语音/实时聊天连接永远建不起来（此前漏了这一行）。
-app.UseWebSockets();
+// 浏览器到启动器这一段 WS 20 秒保活心跳：CloudStudio 等网关会掐空闲长连接，
+// 连接一断智能体就显示「空闲中」、下条消息要重新预热。原版/安卓直连无此问题。
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
 
 // 启动器访问鉴权：未登录只能访问登录页与鉴权接口，其余（账号、代理、设置、
 // WebSocket）一律拦截。凭据来自环境变量 MUSEL_ADMIN_USER/MUSEL_ADMIN_PASSWORD，
@@ -1510,6 +1512,8 @@ async Task ProxyWebSocketAsync(HttpContext ctx, BrowserSession session,
     // 浏览器到我们服务端是 WebSocket，服务端到上游也建 WebSocket，
     // 并复用账号隔离 Cookie 与账号代理出口（此前直连且无代理，配了代理的账号必失败）。
     using var clientWs = new System.Net.WebSockets.ClientWebSocket();
+    // 启动器到上游网关这一段同样保活，避免中间层按空闲断开
+    clientWs.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
     var ua = ctx.Request.Headers.UserAgent.ToString();
     clientWs.Options.SetRequestHeader("User-Agent", string.IsNullOrEmpty(ua)
         ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"
@@ -1554,7 +1558,10 @@ async Task ProxyWebSocketAsync(HttpContext ctx, BrowserSession session,
         return;
     }
     using var serverWs = await ctx.WebSockets.AcceptWebSocketAsync(clientWs.SubProtocol);
+    var wsStarted = DateTimeOffset.UtcNow;
     await PumpWebSocket(serverWs, clientWs, ctx.RequestAborted);
+    app.Logger.LogInformation("proxy-websocket-closed host={Host} seconds={Seconds}",
+        host, (int)(DateTimeOffset.UtcNow - wsStarted).TotalSeconds);
 }
 
 static async Task PumpWebSocket(System.Net.WebSockets.WebSocket a,
