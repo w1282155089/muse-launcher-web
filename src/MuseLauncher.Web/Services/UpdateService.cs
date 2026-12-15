@@ -430,7 +430,9 @@ public sealed class UpdateService
         if (!string.IsNullOrEmpty(exe) && Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
         {
             var dll = Path.Combine(baseDir, "MuseLauncher.Web.dll");
-            return OperatingSystem.IsWindows() ? (exe, "\"" + dll + "\"") : (exe, ShQuote(dll));
+            // Windows 下 PowerShell 的 ArgumentList 不要再带一层字面双引号，
+            // 否则 dotnet 会把引号当成路径的一部分，重启后进程立即退出。
+            return OperatingSystem.IsWindows() ? (exe, dll) : (exe, ShQuote(dll));
         }
         if (!string.IsNullOrEmpty(exe) &&
             string.Equals(Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(exe) ?? ""), Path.TrimEndingDirectorySeparator(baseDir), StringComparison.OrdinalIgnoreCase))
@@ -439,7 +441,7 @@ public sealed class UpdateService
         }
         var dn = ResolveDotnet() ?? "dotnet";
         var dllPath = Path.Combine(baseDir, "MuseLauncher.Web.dll");
-        return OperatingSystem.IsWindows() ? (dn, "\"" + dllPath + "\"") : (dn, ShQuote(dllPath));
+        return OperatingSystem.IsWindows() ? (dn, dllPath) : (dn, ShQuote(dllPath));
     }
 
     static void LaunchDetached(string scriptPath)
