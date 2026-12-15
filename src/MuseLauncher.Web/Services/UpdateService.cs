@@ -347,24 +347,29 @@ public sealed class UpdateService
         sb.AppendLine("Write-Log ('copy ok=' + $ok + ' dllVersion=' + (Get-Item $dstDll).VersionInfo.FileVersion)");
         sb.AppendLine($"$exe = {PsQuote(exe)}");
         if (!string.IsNullOrEmpty(args)) sb.AppendLine($"$restartArgs = {PsQuote(args)}"); else sb.AppendLine("$restartArgs = ''");
-        // 用 cmd 包装启动并把输出重定向到 data/logs/app.log：
-        // 避免 ShellExecute 在无交互会话下失败，同时保留新进程的启动日志/报错便于排查。
-        sb.AppendLine("$cmdExe = Join-Path $env:SystemRoot 'System32\\cmd.exe'");
+        // 用 Start-Process + 输出重定向启动：重定向会走 CreateProcess（不依赖 ShellExecute），
+        // 在无交互会话下也能拉起新进程，同时保留新进程的启动日志/报错便于排查。
         sb.AppendLine("$appLog = Join-Path $target 'data\\logs\\app.log'");
-        sb.AppendLine("if (-not (Test-Path (Split-Path $appLog))) { New-Item -ItemType Directory -Force -Path (Split-Path $appLog) | Out-Null }");
-        sb.AppendLine("$launch = '\"' + $exe + '\"'");
-        sb.AppendLine("if ($restartArgs) { $launch = $launch + ' ' + $restartArgs }");
-        sb.AppendLine("$cmdLine = '/c \"\"' + $launch + ' >> \"' + $appLog + '\" 2>&1\"'");
-        sb.AppendLine("$psi = New-Object System.Diagnostics.ProcessStartInfo");
-        sb.AppendLine("$psi.FileName = $cmdExe");
-        sb.AppendLine("$psi.Arguments = $cmdLine");
-        sb.AppendLine("$psi.WorkingDirectory = $target");
-        sb.AppendLine("$psi.UseShellExecute = $false");
-        sb.AppendLine("$psi.CreateNoWindow = $true");
+        sb.AppendLine("$appErr = Join-Path $target 'data\\logs\\app.err.log'");
+        sb.AppendLine("$logDir = Split-Path $appLog");
+        sb.AppendLine("if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Force -Path $logDir | Out-Null }");
         sb.AppendLine("$pr = $null");
-        sb.AppendLine("try { $pr = [System.Diagnostics.Process]::Start($psi); Write-Log ('started shell pid=' + $pr.Id + ' cmd=' + $cmdLine) } catch { Write-Log ('start failed: ' + $_.Exception.Message) }");
-        sb.AppendLine("Start-Sleep -Milliseconds 1500");
-        sb.AppendLine("if ($pr) { Write-Log ('shell after 1.5s exited=' + $pr.HasExited) }");
+        sb.AppendLine("try {");
+        sb.AppendLine("  $spArgs = @{ FilePath = $exe; WorkingDirectory = $target; WindowStyle = 'Hidden'; RedirectStandardOutput = $appLog; RedirectStandardError = $appErr; PassThru = $true }");
+        sb.AppendLine("  if ($restartArgs) { $spArgs['ArgumentList'] = $restartArgs }");
+        sb.AppendLine("  $pr = Start-Process @spArgs");
+        sb.AppendLine("  Write-Log ('started pid=' + $pr.Id + ' exe=' + $exe + ' args=' + $restartArgs)");
+        sb.AppendLine("} catch { Write-Log ('start failed: ' + $_.Exception.Message) }");
+        // 探测新服务是否成功监听
+        sb.AppendLine("$port = '16661'");
+        sb.AppendLine("if ($env:ASPNETCORE_URLS) { try { $u = [Uri]($env:ASPNETCORE_URLS.Split(';')[0].Replace('0.0.0.0','127.0.0.1').Replace('+','127.0.0.1').Replace('*','127.0.0.1')); if ($u.Port -gt 0) { $port = [string]$u.Port } } catch {} }");
+        sb.AppendLine("$up = $false");
+        sb.AppendLine("for ($i = 0; $i -lt 30; $i++) {");
+        sb.AppendLine("  Start-Sleep -Milliseconds 500");
+        sb.AppendLine("  try { $r = Invoke-WebRequest -Uri ('http://127.0.0.1:' + $port + '/api/update/ping') -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { $up = $true; break } } catch {}");
+        sb.AppendLine("}");
+        sb.AppendLine("Write-Log ('health up=' + $up + ' port=' + $port + ' exited=' + $(if ($pr) { $pr.HasExited } else { 'n/a' }))");
+        sb.AppendLine("if (-not $up) { try { $tailLines = Get-Content $appLog -Tail 15 -ErrorAction SilentlyContinue; if ($tailLines) { Write-Log ('app.log tail: ' + ($tailLines -join ' | ')) } } catch {} }");
         sb.AppendLine("if ($ok) { Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue }");
         // PowerShell 5.1 读取无 BOM 的 UTF-8 会按 ANSI 解析，路径含中文时会乱码，故带 BOM 写入
         File.WriteAllText(scriptPath, sb.ToString(), new UTF8Encoding(true));
