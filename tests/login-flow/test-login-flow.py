@@ -25,9 +25,9 @@ s, h, b = req("GET", "/api/accounts")
 check("unauth api 401", s == 401, str(s))
 s, h, b = req("GET", "/", {"Accept": "text/html"})
 check("unauth home redirects login", s in (301, 302) and "/login" in h.get("Location", ""), f"{s} {h.get('Location')}")
-s, h, b = req("POST", "/api/auth/setup", {"Content-Type": "application/json"},
-              json.dumps({"username": "admin", "password": "test-password-123"}).encode())
-check("auth setup ok", s == 200, f"{s} {b[:100]}")
+s, h, b = req("POST", "/api/auth/login", {"Content-Type": "application/json"},
+              json.dumps({"username": "admin", "password": "admin123"}).encode())
+check("auth default login ok", s == 200, f"{s} {b[:100]}")
 AUTH_COOKIE = h.get("Set-Cookie", "").split(";")[0]
 check("auth cookie issued", AUTH_COOKIE.startswith("muse_launcher_auth="), AUTH_COOKIE[:40])
 _orig_req = req
@@ -36,6 +36,11 @@ def req(method, path, headers=None, data=None):
 s, h, b = req("POST", "/api/auth/login", {"Content-Type": "application/json"},
               json.dumps({"username": "admin", "password": "wrong-password"}).encode())
 check("auth wrong password 401", s == 401, str(s))
+s, h, b = req("POST", "/api/auth/change-credentials", {"Content-Type": "application/json"},
+              json.dumps({"currentPassword": "admin123", "newUsername": "admin",
+                          "newPassword": "test-password-123"}).encode())
+check("auth change credentials ok", s == 200, f"{s} {b[:100]}")
+AUTH_COOKIE = h.get("Set-Cookie", AUTH_COOKIE).split(";")[0]
 
 # 建账号
 s, h, b = req("POST", "/api/accounts")

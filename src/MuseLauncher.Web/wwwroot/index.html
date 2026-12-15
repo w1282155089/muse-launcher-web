@@ -386,8 +386,17 @@
       </header>
       <div class="modal-body">
         <div class="setting-row">
-          <div><b>访问安全</b><small>退出后需重新输入账号密码才能进入</small></div>
+          <div><b>访问安全</b><small id="authHint">修改登录账号密码，或退出登录</small></div>
           <a class="mini-btn" href="/logout" style="text-decoration:none">退出登录</a>
+        </div>
+        <div class="setting-row">
+          <div><b>修改账号密码</b><small>默认 admin / admin123，请尽快修改</small></div>
+          <div class="cred-actions" style="flex-wrap:wrap;justify-content:flex-end">
+            <input id="authCurrentPassword" type="password" class="input small" placeholder="当前密码" autocomplete="current-password">
+            <input id="authNewUsername" class="input small" placeholder="新账号" autocomplete="username">
+            <input id="authNewPassword" type="password" class="input small" placeholder="新密码（至少8位）" autocomplete="new-password">
+            <button id="authChange" class="mini-btn">修改</button>
+          </div>
         </div>
         <div class="setting-row">
           <div><b data-i18n="theme">外观主题</b><small data-i18n="theme_hint">日夜模式，实时同步到网页</small></div>

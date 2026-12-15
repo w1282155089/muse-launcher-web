@@ -108,6 +108,7 @@ app.MapGet("/api/auth/status", (HttpContext ctx) => Results.Json(new
     authenticated = launcherAuth.IsAuthenticated(ctx),
     username = launcherAuth.Configured ? launcherAuth.Username : null,
     envManaged = launcherAuth.EnvManaged,
+    usingDefault = launcherAuth.UsingDefault,
 }));
 app.MapPost("/api/auth/setup", async (HttpContext ctx) =>
 {
@@ -144,6 +145,17 @@ app.MapPost("/api/auth/logout", (HttpContext ctx) =>
     launcherAuth.RevokeSession(ctx);
     LauncherAuth.ClearSessionCookie(ctx);
     return Results.Json(Ok(true, "已退出登录"));
+});
+app.MapPost("/api/auth/change-credentials", async (HttpContext ctx) =>
+{
+    var body = await ctx.Request.ReadFromJsonAsync<JsonElement>();
+    var current = body.TryGetProperty("currentPassword", out var c) ? c.GetString() ?? "" : "";
+    var newUser = body.TryGetProperty("newUsername", out var u) ? u.GetString() : null;
+    var nextPw = body.TryGetProperty("newPassword", out var n) ? n.GetString() : null;
+    var (ok, error) = launcherAuth.ChangeCredentials(current, newUser, nextPw);
+    if (!ok) return Results.Json(Ok(false, error), statusCode: 400);
+    LauncherAuth.SetSessionCookie(ctx, launcherAuth.CreateSession());
+    return Results.Json(Ok(true, "账号密码已修改"));
 });
 app.MapPost("/api/auth/change-password", async (HttpContext ctx) =>
 {

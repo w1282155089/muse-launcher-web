@@ -7,9 +7,10 @@ namespace MuseLauncher.Web.Services;
 
 /// <summary>
 /// 启动器自身访问鉴权：未登录只能看到登录页，账号列表、代理、设置等全部保护。
-/// 凭据来源（二选一）：
+/// 凭据来源（优先级从高到低）：
 ///   1. 环境变量 MUSEL_ADMIN_USER / MUSEL_ADMIN_PASSWORD（部署时设置，最安全）；
-///   2. 首次访问时在登录页设置，PBKDF2 哈希存 data/auth.json（不存明文）。
+///   2. 在「全局设置 → 访问安全」修改后，PBKDF2 哈希存 data/auth.json（不存明文）；
+///   3. 默认账号 admin / 密码 admin123（公开默认值，部署后务必立刻修改）。
 /// 会话为随机令牌 Cookie（HttpOnly），服务端只存令牌哈希，重启后需重新登录。
 /// </summary>
 public sealed class LauncherAuth
@@ -36,11 +37,17 @@ public sealed class LauncherAuth
     private static string? EnvUser => Environment.GetEnvironmentVariable("MUSEL_ADMIN_USER")?.Trim();
     private static string? EnvPassword => Environment.GetEnvironmentVariable("MUSEL_ADMIN_PASSWORD");
 
+    public const string DefaultUsername = "admin";
+    public const string DefaultPassword = "admin123";
+
     public bool EnvManaged => !string.IsNullOrEmpty(EnvPassword);
-    public bool Configured => EnvManaged || fileHash is not null;
+    /// <summary>始终已配置：未设置时用默认账号 admin/admin123。</summary>
+    public bool Configured => true;
+    /// <summary>是否仍在使用公开默认密码（前端可据此提醒修改）。</summary>
+    public bool UsingDefault => !EnvManaged && fileHash is null;
     public string Username => EnvManaged
-        ? (string.IsNullOrEmpty(EnvUser) ? "admin" : EnvUser!)
-        : (fileUsername ?? "admin");
+        ? (string.IsNullOrEmpty(EnvUser) ? DefaultUsername : EnvUser!)
+        : (fileUsername ?? DefaultUsername);
 
     private void Load()
     {
@@ -72,23 +79,29 @@ public sealed class LauncherAuth
         lock (gate)
         {
             if (EnvManaged) return (false, "已由环境变量 MUSEL_ADMIN_PASSWORD 托管，不能在此设置");
-            if (Configured) return (false, "管理员账号已设置，请直接登录");
-            return Save(username, password);
+            return (false, "请用默认账号登录后，在「全局设置 → 访问安全」修改账号密码");
         }
     }
 
-    /// <summary>修改密码（需已登录且验证当前密码；环境变量托管时拒绝）。</summary>
-    public (bool Ok, string? Error) ChangePassword(string currentPassword, string newPassword)
+    /// <summary>修改账号和/或密码（需已登录且验证当前密码；环境变量托管时拒绝）。</summary>
+    public (bool Ok, string? Error) ChangeCredentials(
+        string currentPassword, string? newUsername, string? newPassword)
     {
         lock (gate)
         {
             if (EnvManaged) return (false, "已由环境变量托管，请改环境变量后重启");
             if (!Verify(Username, currentPassword)) return (false, "当前密码不正确");
-            var result = Save(Username, newPassword);
+            var username = string.IsNullOrWhiteSpace(newUsername) ? Username : newUsername.Trim();
+            // 只改账号时也要落盘：用当前密码重新哈希保存
+            var password = string.IsNullOrEmpty(newPassword) ? currentPassword : newPassword;
+            var result = Save(username, password);
             if (result.Ok) sessions.Clear();
             return result;
         }
     }
+
+    public (bool Ok, string? Error) ChangePassword(string currentPassword, string newPassword) =>
+        ChangeCredentials(currentPassword, null, newPassword);
 
     private (bool Ok, string? Error) Save(string username, string password)
     {
@@ -129,7 +142,12 @@ public sealed class LauncherAuth
             var actual = SHA256.HashData(Encoding.UTF8.GetBytes(password));
             return CryptographicOperations.FixedTimeEquals(expected, actual);
         }
-        if (fileSalt is null || fileHash is null) return false;
+        if (fileSalt is null || fileHash is null)
+        {
+            var expected = SHA256.HashData(Encoding.UTF8.GetBytes(DefaultPassword));
+            var actual = SHA256.HashData(Encoding.UTF8.GetBytes(password));
+            return CryptographicOperations.FixedTimeEquals(expected, actual);
+        }
         var computed = HashPassword(password, Convert.FromBase64String(fileSalt));
         return CryptographicOperations.FixedTimeEquals(computed, Convert.FromBase64String(fileHash));
     }

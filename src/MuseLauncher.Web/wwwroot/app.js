@@ -1175,6 +1175,22 @@ $('#setSharedSpace').onclick=async()=>{const v=!$('#setSharedSpace').classList.c
 $('#setPluginUrl').onchange=async(e)=>pushSettings({pluginCatalogUrl:e.target.value.trim()});
 $('#setGlobalProxy').onchange=async(e)=>pushSettings({globalProxy:e.target.value.trim()});
 $('#gproxyTest').onclick=testGlobalProxy;
+$('#authChange').onclick=async()=>{
+  const currentPassword=$('#authCurrentPassword').value;
+  const newUsername=$('#authNewUsername').value.trim();
+  const newPassword=$('#authNewPassword').value;
+  if(!currentPassword){toast('请输入当前密码');return;}
+  if(newPassword&&newPassword.length<8){toast('新密码至少 8 位');return;}
+  try{
+    const r=await fetch('/api/auth/change-credentials',{method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({currentPassword,newUsername:newUsername||null,newPassword:newPassword||null})});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||d.ok===false)throw new Error(d.msg||'修改失败');
+    $('#authCurrentPassword').value='';$('#authNewPassword').value='';
+    toast('账号密码已修改，下次登录请用新凭据');
+  }catch(e){toast(e.message);}
+};
 $('#credExport').onclick=exportCreds;
 $('#credImport').onclick=()=>$('#credFile').click();
 $('#credFile').onchange=importCreds;
