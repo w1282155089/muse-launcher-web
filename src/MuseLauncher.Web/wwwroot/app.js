@@ -1207,5 +1207,23 @@ setInterval(async()=>{
   try{ await api(`/api/diagnostics/${editingId}/refresh`,{method:'POST'}); await loadDiagnostics(editingId); }catch(e){}
 },5000);
 syncToolsToggle();
+// 切后台恢复：手机浏览器会冻结后台页面的 JS 与 WebSocket，网关连接被挂起，
+// 切回来显示「正在预热」。服务端保活保持账号环境热着，这里在切回前台时
+// 主动刷新当前账号页面重连网关，避免长时间卡在预热。后台不足 20 秒不刷新。
+let hiddenAt=0;
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){ hiddenAt=Date.now(); return; }
+  if(!hiddenAt||Date.now()-hiddenAt<20000) return;
+  hiddenAt=0;
+  const f=frames.get(currentId);
+  if(!f) return;
+  try{ f.contentWindow.location.reload(); }
+  catch(e){ f.src=`/muse/${currentId}/`; }
+});
+window.addEventListener('pageshow',e=>{
+  if(!e.persisted) return;
+  const f=frames.get(currentId);
+  if(f){ try{ f.contentWindow.location.reload(); }catch(err){ f.src=`/muse/${currentId}/`; } }
+});
 setTimeout(()=>{ runUpdateCheck().catch(()=>{}); }, 1500);
 loadAll().catch(e=>toast('加载失败: '+e.message));
