@@ -91,14 +91,21 @@ public static class ProxyResponseRewriter
                 text = headInject + text;
 
             var scripts = BuildInjectionScripts(inject);
-            if (!string.IsNullOrEmpty(scripts))
-            {
-                var tag = "<script data-muse-web-bridge-body>" + scripts + "</script>";
-                if (text.Contains("</body>", StringComparison.OrdinalIgnoreCase))
-                    text = Regex.Replace(text, @"</body>", tag + "</body>", RegexOptions.IgnoreCase);
-                else
-                    text += tag;
-            }
+            // Next.js App Router 按 window.location.pathname 匹配路由；代理前缀 /muse/{id}/ 会被当成未知路由，
+            // 首屏显示“找不到页面”。必须在水合完成后再调用 router.replace('/')：
+            // 水合前改 URL 会造成 RSC/HTML 不一致（React #418），水合后替换则路由正常且不会报错。
+            var routeFix = "<script data-muse-route-fix>(function(){var n=0;var done=false;"
+                + "var t=setInterval(function(){if(done)return;try{"
+                + "var txt=document.body&&document.body.innerText?document.body.innerText:'';"
+                + "var ready=txt.indexOf('找不到页面')>=0||txt.indexOf('消息')>=0||txt.indexOf('聊天')>=0;"
+                + "if(ready&&window.next&&window.next.router&&typeof window.next.router.replace==='function'){"
+                + "done=true;clearInterval(t);setTimeout(function(){try{window.next.router.replace('/');}catch(e){}},300);}"
+                + "}catch(e){}if(++n>200)clearInterval(t);},200);})();</script>";
+            var bodyTags = routeFix + (string.IsNullOrEmpty(scripts) ? "" : "<script data-muse-web-bridge-body>" + scripts + "</script>");
+            if (text.Contains("</body>", StringComparison.OrdinalIgnoreCase))
+                text = Regex.Replace(text, @"</body>", bodyTags + "</body>", RegexOptions.IgnoreCase);
+            else
+                text += bodyTags;
         }
 
         return (Encoding.UTF8.GetBytes(text), ct);

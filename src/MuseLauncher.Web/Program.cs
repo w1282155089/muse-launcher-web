@@ -43,6 +43,9 @@ var state = app.Services.GetRequiredService<AppState>();
 var webdav = app.Services.GetRequiredService<WebDavSyncService>();
 var updater = app.Services.GetRequiredService<UpdateService>();
 var core = state.Core;
+// 站点 immutable 分块首屏并发量大、代理节点偶发 502；成功抓到一次后缓存起来，
+// 后续重试/刷新直接命中本地，避免 ChunkLoadError 导致整页“出错了”。
+var staticChunkCache = new System.Collections.Concurrent.ConcurrentDictionary<string, (byte[] Bytes, string ContentType)>();
 
 // 进程退出时收尾代理内核，避免遗留 sing-box 子进程
 app.Lifetime.ApplicationStopping.Register(() =>
@@ -1195,8 +1198,19 @@ app.Map("/muse/{id:long}/{**path}", async ctx =>
 });
 
 // 按账号 ID 转发到上游（/muse/{id}/** 与根路径 Referer 兜底共用）
-async Task ProxyToAccountAsync(HttpContext ctx, long id, string targetPath)
+async Task ProxyToAccountAsync(HttpContext ctx, long id, string targetPath,
+    string? accountPrefix = null, bool setAccountCookie = true)
 {
+    var prefix = accountPrefix ?? ("/muse/" + id);
+    var cacheKey = ctx.Request.Method == "GET" && targetPath.StartsWith("/_next/static/immutable/", StringComparison.Ordinal)
+        ? id + "|" + targetPath : null;
+    if (cacheKey is not null && staticChunkCache.TryGetValue(cacheKey, out var cached))
+    {
+        ctx.Response.StatusCode = 200;
+        ctx.Response.ContentType = cached.ContentType;
+        await ctx.Response.Body.WriteAsync(cached.Bytes);
+        return;
+    }
     BrowserSession session;
     try { session = await state.GetSessionAsync(id); }
     catch (Exception ex)
@@ -1233,12 +1247,12 @@ async Task ProxyToAccountAsync(HttpContext ctx, long id, string targetPath)
         }
 
         ctx.Response.StatusCode = (int)upstream.StatusCode;
-        ProxyResponseRewriter.SanitizeResponseHeaders(upstream, ctx, "/muse/" + id);
+        ProxyResponseRewriter.SanitizeResponseHeaders(upstream, ctx, prefix);
 
         var ct = upstream.Content.Headers.ContentType?.ToString();
         var isHtml = ct?.Contains("text/html", StringComparison.OrdinalIgnoreCase) == true;
         // 记录当前页面所属账号：供根相对资源请求在缺少 /muse/{id} Referer 时（如 CSS 内 url()、preload）兜底归位
-        if (isHtml && ctx.Request.Path.Value?.StartsWith("/muse/", StringComparison.Ordinal) == true)
+        if (isHtml && setAccountCookie)
             ctx.Response.Headers.Append("Set-Cookie", $"muse_web_acct={id}; Path=/; SameSite=Lax; Max-Age=2592000");
         var inject = new InjectSettings(
             DarkTheme: state.IsDarkTheme,
@@ -1250,8 +1264,10 @@ async Task ProxyToAccountAsync(HttpContext ctx, long id, string targetPath)
             || ct?.Contains("application/json", StringComparison.OrdinalIgnoreCase) == true)
         {
             var (bytes, outCt) = await ProxyResponseRewriter.RewriteBodyAsync(
-                await upstream.Content.ReadAsStreamAsync(), ct, "/muse/" + id, inject);
+                await upstream.Content.ReadAsStreamAsync(), ct, prefix, inject);
             ctx.Response.ContentType = outCt;
+            if (cacheKey is not null && upstream.StatusCode == System.Net.HttpStatusCode.OK && bytes.Length < 5_000_000)
+                staticChunkCache[cacheKey] = (bytes, outCt);
             await ctx.Response.Body.WriteAsync(bytes);
         }
         else
@@ -1263,6 +1279,13 @@ async Task ProxyToAccountAsync(HttpContext ctx, long id, string targetPath)
     }
     catch (Exception ex)
     {
+        if (cacheKey is not null && staticChunkCache.TryGetValue(cacheKey, out var cachedFallback))
+        {
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = cachedFallback.ContentType;
+            await ctx.Response.Body.WriteAsync(cachedFallback.Bytes);
+            return;
+        }
         ctx.Response.StatusCode = 502;
         await ctx.Response.WriteAsync("代理请求失败: " + ex.Message);
     }

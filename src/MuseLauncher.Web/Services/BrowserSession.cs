@@ -27,6 +27,9 @@ public sealed class BrowserSession : IAsyncDisposable
     private LoopbackProxyBridge? bridge;
     private HttpClient http = null!;
     private readonly object cookieGate = new();
+    // muse.ai 首屏会并发加载上百个 chunk，代理节点在高压下容易返回 502；
+    // 限制单账号并发并配合下面的重试，避免整页 ChunkLoadError。
+    private readonly SemaphoreSlim requestGate = new(6);
     private bool disposed;
 
     /// <param name="effectiveProxy">账号实际生效的代理（账号自身配置，或继承的全局代理）。为空则跟随系统网络。</param>
@@ -110,20 +113,25 @@ public sealed class BrowserSession : IAsyncDisposable
     {
         EnsureNotDisposed();
         var idempotent = body is null && (method == HttpMethod.Get || method == HttpMethod.Head);
-        const int maxAttempts = 3;
+        const int maxAttempts = 5;
         for (var attempt = 1; ; attempt++)
         {
             HttpResponseMessage? resp = null;
             Exception? failure = null;
             try
             {
-                resp = await SendOnceAsync(method, targetPath, body, requestHeaders, ct);
+                await requestGate.WaitAsync(ct);
+                try
+                {
+                    resp = await SendOnceAsync(method, targetPath, body, requestHeaders, ct);
+                }
+                finally { requestGate.Release(); }
                 // 代理链路瞬时故障（502/503/504，常见于并发加载大量 chunk 时上游节点抖动）同样重试
                 if (idempotent && attempt < maxAttempts
                     && (int)resp.StatusCode is 502 or 503 or 504)
                 {
                     resp.Dispose();
-                    await Task.Delay(120 * attempt, ct);
+                    await Task.Delay(250 * attempt, ct);
                     continue;
                 }
                 return resp;
@@ -136,7 +144,7 @@ public sealed class BrowserSession : IAsyncDisposable
                 failure = ex;
             }
             if (attempt >= maxAttempts && failure is not null) throw failure;
-            await Task.Delay(120 * attempt, ct);
+            await Task.Delay(250 * attempt, ct);
         }
     }
 
