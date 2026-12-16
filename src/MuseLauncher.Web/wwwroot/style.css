@@ -1,11 +1,11 @@
 :root{
   --bg:#000;--surface:#141414;--surface2:#1c1c1e;--surface3:#2a2a2c;
-  --text:#f2f2f7;--muted:#b8a6b3;--blue:#d6336c;--blue2:#c2255c;--accent-grad:linear-gradient(135deg,#f3e8ff,#fff5f8);
+  --text:#f2f2f7;--muted:#8e8e93;--blue:#2563eb;--blue2:#2563eb;--accent-grad:linear-gradient(135deg,#eff6ff,#dbeafe);
   --border:#2c2c2e;--danger:#ff453a;--rail-w:64px;--shadow:0 8px 30px rgba(0,0,0,.5);
 }
 :root[data-theme="light"]{
-  --bg:#fff5f8;--surface:#fff;--surface2:#fdf2f7;--surface3:#f3e8ff;
-  --text:#831843;--muted:#9d6b82;--border:#f3d9e6;--shadow:0 8px 30px rgba(131,24,67,.14);
+  --bg:#eef1f6;--surface:#fff;--surface2:#f6f8fc;--surface3:#e8edf5;
+  --text:#111827;--muted:#6b7280;--border:#dfe5ef;--shadow:0 8px 30px rgba(17,24,39,.14);
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);
@@ -40,12 +40,12 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .top-btn:hover{background:var(--surface)}
 
 .empty-state{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:24px;z-index:2}
-.empty-logo{width:90px;height:90px;border-radius:24px;background:linear-gradient(135deg,#d6336c,#9333ea);color:#fff;
+.empty-logo{width:90px;height:90px;border-radius:24px;background:linear-gradient(135deg,#2563eb,#0ea5e9);color:#fff;
   font-size:52px;font-weight:800;display:flex;align-items:center;justify-content:center;margin-bottom:8px}
 .empty-state h2{font-size:24px;font-weight:600}
 .empty-state p{color:var(--muted);max-width:280px;line-height:1.6}
 
-.btn-primary{background:linear-gradient(135deg,#d6336c,#9333ea);color:#fff;padding:12px 22px;border-radius:12px;font-weight:600;min-width:180px}
+.btn-primary{background:#2563eb;color:#fff;padding:12px 22px;border-radius:12px;font-weight:600;min-width:180px}
 .btn-primary:hover{filter:brightness(1.08)}
 .btn-danger{background:rgba(255,69,58,.14);color:var(--danger);padding:11px 18px;border-radius:10px}
 .icon-btn{width:32px;height:32px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--muted)}
@@ -62,7 +62,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .search-wrap input{flex:1;background:none;border:0;outline:0;min-width:0}
 
 .account-list{display:flex;flex-direction:column;gap:8px;margin:14px 0;flex:1}
-.acc-row{display:flex;align-items:center;gap:12px;padding:10px;border-radius:12px;background:var(--surface2);border:1px solid transparent;cursor:pointer}
+.acc-row{display:flex;align-items:center;gap:12px;padding:12px;border-radius:14px;background:var(--surface);border:1px solid transparent;cursor:pointer}
 .acc-row:hover{background:var(--surface3)}
 .acc-row.active{border-color:var(--blue);background:rgba(10,132,255,.10)}
 .acc-avatar{width:40px;height:40px;border-radius:11px;background:#fff;color:var(--blue2);font-weight:700;font-size:16px;
@@ -108,7 +108,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:40;display:flex;align-items:center;justify-content:center;padding:20px}
 /* 从全局设置里打开的二级弹窗必须盖在全局设置之上（同 z-index 时 DOM 顺序靠后者胜出） */
 #webdavModal,#updateModal,#gproxyModal{z-index:50}
-.modal-card{width:100%;max-width:440px;background:var(--surface);border-radius:18px;box-shadow:var(--shadow);overflow:hidden;max-height:90vh;display:flex;flex-direction:column}
+.modal-card{width:100%;max-width:440px;background:var(--bg);border-radius:20px;box-shadow:var(--shadow);overflow:hidden;max-height:90vh;display:flex;flex-direction:column}
 .modal-card.wide{max-width:560px}
 .modal-head{display:flex;align-items:center;gap:10px;padding:18px 20px;border-bottom:1px solid var(--border)}
 .modal-head h2{font-size:17px;font-weight:600}
@@ -124,7 +124,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   display:flex;align-items:center;justify-content:center;background-size:cover;background-position:center;flex:0 0 auto}
 .avatar-row .input{width:auto;flex:1;min-width:80px}
 .file-btn{padding:10px 12px;border-radius:10px;background:var(--surface3);font-size:13px;cursor:pointer;white-space:nowrap}
-.mini-btn{padding:8px 14px;border-radius:9px;background:var(--surface3);font-size:13px;white-space:nowrap}
+.mini-btn{padding:9px 16px;border-radius:10px;background:var(--surface3);font-size:13px;white-space:nowrap}
 .mini-btn.primary{background:var(--blue2);color:#fff}
 .mini-btn:hover{filter:brightness(1.1)}
 .proxy-actions{display:flex;gap:8px;justify-content:flex-end}
@@ -133,7 +133,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .modal-foot{display:flex;justify-content:space-between;gap:12px;padding:16px 20px;border-top:1px solid var(--border)}
 .modal-foot .btn-danger+.btn-primary{margin-left:auto}
 
-.setting-row{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.setting-row{display:flex;align-items:center;justify-content:space-between;gap:14px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:14px 16px}
 .setting-row>div:first-child{display:flex;flex-direction:column;gap:2px}
 .setting-row.setting-col{flex-direction:column;align-items:stretch;gap:8px}
 .setting-row.setting-col>div:first-child{gap:4px}
@@ -219,7 +219,7 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 
 /* ---------- 节点列表 / 预设 / 宏库 / 诊断 ---------- */
 .node-list,.preset-list,.macro-list,.merge-list{display:flex;flex-direction:column;gap:8px;margin:10px 0}
-.node-card,.preset-card,.macro-card{padding:12px;border-radius:12px;background:var(--surface2);border:1px solid var(--border)}
+.node-card,.preset-card,.macro-card{padding:14px;border-radius:14px;background:var(--surface);border:1px solid var(--border)}
 .node-card.inuse{border-color:var(--blue);background:rgba(10,132,255,.08)}
 .node-addr{font-size:13px;font-weight:600;word-break:break-all;line-height:1.4}
 .node-remark{font-size:12px;color:var(--muted);margin-top:2px}
