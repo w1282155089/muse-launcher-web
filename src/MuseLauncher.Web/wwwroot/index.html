@@ -117,6 +117,14 @@
             <button id="cfgDetect" class="mini-btn" data-i18n="detect">探测</button>
             <button id="cfgTest" class="mini-btn primary" data-i18n="test">测活</button>
           </div>
+          <div class="setting-row compact">
+            <div><b>账号代理开关</b><small>关 = 不用账号代理也不继承全局，服务器直连</small></div>
+            <button id="cfgProxyEnabled" class="toggle"></button>
+          </div>
+          <div class="setting-row compact">
+            <div><b>直连手机网络</b><small>iframe 直接打开 muse.ai，走手机自身网络；登录态在浏览器里，账号不隔离</small></div>
+            <button id="cfgDirectMode" class="toggle"></button>
+          </div>
           <input id="cfgProxy" class="input" placeholder="127.0.0.1:7890 或 socks5://127.0.0.1:1080">
           <small data-i18n="proxy_hint">留空则继承全局代理（若也未设置则跟随系统网络），支持 http / https / socks5</small>
           <div class="proxy-chips">

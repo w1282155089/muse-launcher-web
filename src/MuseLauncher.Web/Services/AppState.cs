@@ -103,6 +103,7 @@ public sealed class AppState
     /// <summary>账号实际生效的代理：账号自身配置优先，否则继承全局代理（使用中节点）。</summary>
     public string EffectiveProxy(Account a)
     {
+        if (!a.ProxyEnabled) return ""; // 账号代理开关关：服务器直连
         var own = (a.Proxy ?? "").Trim();
         return own.Length > 0 ? own : GlobalProxy;
     }

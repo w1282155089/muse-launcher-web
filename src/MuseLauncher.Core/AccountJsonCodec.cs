@@ -27,6 +27,8 @@ public static class AccountJsonCodec
                 ["avatarImage"] = account.AvatarImage,
                 ["proxy"] = account.Proxy,
                 ["forceProxy"] = account.ForceProxy,
+                ["proxyEnabled"] = account.ProxyEnabled,
+                ["directMode"] = account.DirectMode,
                 ["tags"] = account.Tags,
             };
             if (!string.IsNullOrWhiteSpace(account.AvatarImage))
@@ -70,6 +72,10 @@ public static class AccountJsonCodec
                         account.Proxy = proxy.GetString() ?? "";
                     if (item.TryGetProperty("forceProxy", out var force) && force.ValueKind == JsonValueKind.True)
                         account.ForceProxy = true;
+                    if (item.TryGetProperty("proxyEnabled", out var pe))
+                        account.ProxyEnabled = pe.ValueKind != JsonValueKind.False;
+                    if (item.TryGetProperty("directMode", out var dm) && dm.ValueKind == JsonValueKind.True)
+                        account.DirectMode = true;
                     if (item.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var tag in tags.EnumerateArray())

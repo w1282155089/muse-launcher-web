@@ -276,7 +276,7 @@ object ToAccountView(Account a)
     var logged = CookieFile.HasAuthCookie(cf);
     return new
     {
-        id = a.Id, name = a.Name, avatar = a.Avatar, proxy = a.Proxy, forceProxy = a.ForceProxy,
+        id = a.Id, name = a.Name, avatar = a.Avatar, proxy = a.Proxy, forceProxy = a.ForceProxy, proxyEnabled = a.ProxyEnabled, directMode = a.DirectMode,
         tags = a.Tags, hasImage, avatarImage = b64, logged
     };
 }
@@ -302,6 +302,8 @@ app.MapPost("/api/accounts/{id:long}/config", async (long id, ConfigReq req, Htt
     a.Avatar = string.IsNullOrEmpty(req.Avatar) ? a.Avatar : req.Avatar;
     a.Proxy = req.Proxy ?? "";
     a.ForceProxy = req.ForceProxy;
+    a.ProxyEnabled = req.ProxyEnabled ?? true;
+    a.DirectMode = req.DirectMode ?? false;
     a.Tags = req.Tags ?? new List<string>();
     state.Accounts.Update(a);
 
@@ -505,7 +507,7 @@ app.MapPost("/api/credentials/export", (ExportReq req) =>
     {
         var ca = new CredentialAccount
         {
-            Name = a.Name, Avatar = a.Avatar, Proxy = a.Proxy ?? "", ForceProxy = a.ForceProxy,
+            Name = a.Name, Avatar = a.Avatar, Proxy = a.Proxy ?? "", ForceProxy = a.ForceProxy, ProxyEnabled = a.ProxyEnabled, DirectMode = a.DirectMode,
             Tags = a.Tags,
         };
         var p = state.AvatarPath(a.Id);
@@ -1750,6 +1752,8 @@ public sealed record ConfigReq(
     string? Avatar,
     string? Proxy,
     bool ForceProxy,
+    bool? ProxyEnabled,
+    bool? DirectMode,
     List<string>? Tags,
     string? AvatarImageBase64,
     bool RemoveAvatarImage);
