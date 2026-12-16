@@ -292,3 +292,4 @@ body.pink-fx .rail-avatar{box-shadow:0 4px 14px rgba(214,51,108,.35)}
 .setting-group>summary::-webkit-details-marker{display:none}
 .setting-group>summary::before{content:'▸ ';color:var(--muted)}
 .setting-group[open]>summary::before{content:'▾ '}
+.setting-group:not([open])>*:not(summary){display:none!important}

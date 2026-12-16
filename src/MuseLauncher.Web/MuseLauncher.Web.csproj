@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>MuseLauncher.Web</RootNamespace>
     <AssemblyName>MuseLauncher.Web</AssemblyName>
-    <Version>1.5.4</Version>
+    <Version>1.5.5</Version>
     <InvariantGlobalization>false</InvariantGlobalization>
     <!-- 魔改声明：本项目为 seekstars306/muse-launcher-windows 的云端网页版衍生作品（MIT） -->
     <Description>Muse Launcher 云端网页版（魔改自 seekstars306/muse-launcher-windows，MIT License）</Description>
