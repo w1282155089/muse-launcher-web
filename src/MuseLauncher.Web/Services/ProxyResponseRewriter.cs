@@ -253,7 +253,12 @@ if(typeof of==='function'){window.fetch=function(input,init){try{
   else if(typeof Request!=='undefined'&&input instanceof Request){
     var rf=fix(input.url);
     if(rf!==input.url)input=new Request(new URL(rf,location.href).href,input);}
-}catch(e){}return of.call(this,input,init);};}
+}catch(e){}var pr=of.call(this,input,init);
+  pr.then(function(r){try{if(r.status===403){r.clone().text().then(function(tx){
+    if(tx.indexOf('checkpointRequired')>=0&&window.parent!==window)
+      window.parent.postMessage({__musel:'checkpoint'},'*');
+  }).catch(function(){});}}catch(e){}});
+  return pr;};}
 if(window.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open=function(){try{
     if(arguments.length>1)arguments[1]=fix(String(arguments[1]));}catch(e){}

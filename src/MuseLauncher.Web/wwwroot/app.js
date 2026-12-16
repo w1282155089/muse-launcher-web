@@ -1322,3 +1322,5 @@ xOn('appLock',()=>{const cur=xprefs().appPin;if(cur){if(prompt('输入 PIN 关�
 document.addEventListener('visibilitychange',()=>{if(xprefs().antiCapture)document.body.style.filter=document.hidden?'blur(18px)':'';});
 if(xprefs().appPin){const pin=prompt('应用锁：输入 PIN');if(pin!==xprefs().appPin){document.body.innerHTML='<div style="padding:40px;text-align:center">已锁定，刷新重试</div>';throw new Error('locked');}}
 applyXPrefs();
+
+window.addEventListener('message',e=>{if(e.data&&e.data.__musel==='checkpoint')toast('该账号需完成安全验证：请在真实浏览器打开 muse.ai 登录验证后，再回来重登',8000);});
