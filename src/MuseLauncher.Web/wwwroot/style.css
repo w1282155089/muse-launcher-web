@@ -331,3 +331,5 @@ body.pink-fx .rail-avatar{box-shadow:0 4px 14px rgba(214,51,108,.35)}
 .setting-group{display:block;padding:10px 12px}
 .setting-group>summary{padding:6px 8px}
 .setting-group[open]>summary{margin-bottom:10px}
+
+#settingsModal .setting-divider{display:none}
