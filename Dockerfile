@@ -41,7 +41,9 @@ RUN set -eux; \
 
 # ---------- runtime ----------
 FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime
+ARG SOURCE_COMMIT=""
 WORKDIR /app
+ENV MUSEL_BUILD_COMMIT=$SOURCE_COMMIT
 ENV ASPNETCORE_URLS=http://0.0.0.0:16661 \
     DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=0 \
     MUSEL_SINGBOX=/app/bin/sing-box

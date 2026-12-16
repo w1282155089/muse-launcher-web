@@ -2,7 +2,10 @@ version: "3.8"
 
 services:
   muse-launcher:
-    build: .
+    build:
+      context: .
+      args:
+        SOURCE_COMMIT: ${SOURCE_COMMIT:-}
     container_name: muse-launcher-web
     restart: unless-stopped
     ports:
@@ -11,4 +14,6 @@ services:
       - ./data:/app/data
     environment:
       ASPNETCORE_URLS: http://0.0.0.0:16661
+      # 界面点击更新 → 写请求文件，由宿主机 scripts/host-update-watcher.sh 重建容器
+      MUSEL_HOST_UPDATE: "1"
       TZ: Asia/Shanghai

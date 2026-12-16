@@ -215,7 +215,7 @@ dotnet publish/MuseLauncher.Web.dll
   2. `dotnet publish src/MuseLauncher.Web -c Release -o publish-next` 构建到临时目录
   3. 由分离的更新脚本等待旧进程退出后，用新文件覆盖 `publish/`（保留 `data/` 下的账号、Cookie、内核与配置），再重新启动服务
   4. 页面自动轮询并在服务恢复后刷新
-- **Docker 部署**不支持应用内更新（容器内没有源码与 SDK），请在宿主机重新 `git pull` 后重建镜像
+- **Docker 部署**的界面点击更新走宿主机触发器：容器写更新请求文件，宿主机监听脚本执行 `git pull` + 重建容器（一次性安装见 `docs/docker-host-update.md`）；未装监听脚本时请在宿主机手动 `git pull` 后重建镜像
 - 需要本机具备 `git`（仓库已配置可访问远程的凭据，例如 `core.sshCommand`）与 .NET 8 SDK
 
 ### 反向代理（可选，生产建议加 HTTPS）

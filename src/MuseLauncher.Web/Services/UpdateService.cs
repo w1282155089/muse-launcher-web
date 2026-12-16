@@ -64,6 +64,25 @@ public sealed class UpdateService
         var commit = plus >= 0 ? info[(plus + 1)..].Trim() : null;
         if (string.IsNullOrEmpty(ver)) ver = asm.GetName().Version?.ToString(3) ?? "1.0.0";
         if (!string.IsNullOrEmpty(commit) && (commit.Length < 7 || commit.Contains('.'))) commit = null;
+        if (commit == null)
+        {
+            // Docker 镜像构建时没有 .git：宿主机脚本通过 build-arg 或 data/build-commit.txt 告知当前提交
+            var envCommit = Environment.GetEnvironmentVariable("MUSEL_BUILD_COMMIT")?.Trim();
+            if (!string.IsNullOrEmpty(envCommit) && envCommit.Length >= 7) commit = envCommit;
+            else
+            {
+                try
+                {
+                    var f = Path.Combine(AppContext.BaseDirectory, "data", "build-commit.txt");
+                    if (File.Exists(f))
+                    {
+                        var t = File.ReadAllText(f).Trim();
+                        if (t.Length >= 7) commit = t;
+                    }
+                }
+                catch { }
+            }
+        }
         return (ver, commit);
     }
 
@@ -94,7 +113,8 @@ public sealed class UpdateService
         var mode = DetectMode(repo);
         var git = ResolveGit();
         var dotnet = ResolveDotnet();
-        var canSelf = repo != null && mode == "local" && CanPublishToBaseDir() && git != null && dotnet != null;
+        var canSelf = (repo != null && mode == "local" && CanPublishToBaseDir() && git != null && dotnet != null)
+            || (mode == "docker" && HostUpdateEnabled());
 
         var repoHead = repo != null && git != null ? await RevParseAsync(git, repo, ct) : null;
         // 当前提交优先取二进制构建时的提交（避免仓库被手动 pull 后与实际运行版本不一致）
@@ -146,6 +166,7 @@ public sealed class UpdateService
             error = "无法访问 GitHub 获取最新版本信息（api.github.com 与 git ls-remote 均失败）";
 
         var updateAvailable = false;
+        if (latestSha != null && head == null) updateAvailable = true;
         if (latestSha != null && head != null && !latestSha.Equals(head, StringComparison.OrdinalIgnoreCase))
         {
             if (git != null && repo != null && await CommitExistsAsync(git, repo, head, ct))
@@ -228,7 +249,15 @@ public sealed class UpdateService
         {
             var info = await CheckAsync(ct);
             if (info.Mode == "docker")
-                return new UpdateApplyResult(false, "", "docker", null, false);
+            {
+                if (!HostUpdateEnabled())
+                    return new UpdateApplyResult(false, "", "docker", null, false);
+                if (!info.Ok)
+                    return new UpdateApplyResult(false, info.Error ?? "无法检查更新", "check", null, false);
+                if (!info.UpdateAvailable)
+                    return new UpdateApplyResult(true, "当前已是最新版本", "latest", null, false);
+                return WriteHostUpdateRequest(info.LatestCommit);
+            }
             if (!info.CanSelfUpdate)
                 return new UpdateApplyResult(false, "", "unsupported", null, false);
             if (info.Dirty)
@@ -477,6 +506,41 @@ public sealed class UpdateService
     static string ShQuote(string s) => "'" + s.Replace("'", "'\\''") + "'";
 
     // ==================== 环境探测 ====================
+
+    /// <summary>Docker 宿主机触发器：MUSEL_HOST_UPDATE=1 时，界面更新只往共享 data 目录写请求文件，
+    /// 由宿主机监听脚本（scripts/host-update-watcher.sh）执行 git pull + docker compose up -d --build。
+    /// 请求文件内容不含任何命令，宿主机脚本只执行固定动作，避免把 docker.sock 挂进容器。</summary>
+    static bool HostUpdateEnabled()
+    {
+        var v = Environment.GetEnvironmentVariable("MUSEL_HOST_UPDATE")?.Trim();
+        return v is "1" or "true" or "True" or "TRUE";
+    }
+
+    UpdateApplyResult WriteHostUpdateRequest(string? targetCommit)
+    {
+        try
+        {
+            var dataDir = Path.Combine(AppContext.BaseDirectory, "data");
+            Directory.CreateDirectory(dataDir);
+            var payload = JsonSerializer.Serialize(new
+            {
+                id = Guid.NewGuid().ToString("N"),
+                requestedAt = DateTimeOffset.UtcNow.ToString("o"),
+                targetCommit,
+            });
+            var tmp = Path.Combine(dataDir, "update-request.json.tmp");
+            var dst = Path.Combine(dataDir, "update-request.json");
+            File.WriteAllText(tmp, payload, new UTF8Encoding(false));
+            File.Move(tmp, dst, true);
+            _logger.LogInformation("update: host update request written, target {Target}", targetCommit);
+            return new UpdateApplyResult(true, "已通知宿主机更新，容器将拉取代码并重建重启", null, null, true, targetCommit);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "update: failed to write host update request");
+            return new UpdateApplyResult(false, "无法写入更新请求文件：" + ex.Message, "docker", null, false);
+        }
+    }
 
     static string DetectMode(string? repo)
     {

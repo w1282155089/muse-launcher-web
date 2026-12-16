@@ -92,7 +92,7 @@ const I18N = {
     update_current:'当前版本', update_latest:'最新版本', update_msg:'更新说明',
     update_up_to_date:'已是最新版本', update_available:'发现新版本', update_check_failed:'检查失败',
     update_dirty_note:'工作区有未提交的本地改动，请先提交或还原后再更新。',
-    update_unsupported_docker:'当前为 Docker 容器部署，不支持应用内更新：请在宿主机重新 git pull 并重建镜像。',
+    update_unsupported_docker:'当前为 Docker 部署且未启用宿主机更新触发器：请在宿主机安装监听脚本（docs/docker-host-update.md），或手动 git pull 后重建镜像。', update_docker_host:'Docker 部署：点击更新将通知宿主机拉取代码并重建容器，约 1–3 分钟，期间页面会短暂断开。',
     update_unsupported_hint:'当前运行目录不是源码仓库的 publish 目录，无法自动更新；请拉取源码后手动执行 dotnet publish。',
     update_confirm:'确定更新到最新版本？将拉取代码、重新构建并重启服务，期间页面会短暂断开。',
     update_restarting:'更新完成，服务正在重启…',
@@ -188,7 +188,7 @@ const I18N = {
     update_current:'Current version', update_latest:'Latest version', update_msg:'Release notes',
     update_up_to_date:'Up to date', update_available:'New version available', update_check_failed:'Check failed',
     update_dirty_note:'The working tree has uncommitted changes. Commit or revert them before updating.',
-    update_unsupported_docker:'Running inside Docker; in-app update is not supported. Pull the source and rebuild the image on the host.',
+    update_unsupported_docker:'Docker deployment without the host update watcher: install it on the host (docs/docker-host-update.md) or pull and rebuild manually.', update_docker_host:'Docker deployment: updating notifies the host to pull and rebuild the container (1–3 min, brief disconnect).',
     update_unsupported_hint:'This directory is not the publish output of a source checkout, so auto-update is unavailable. Pull the source and run dotnet publish manually.',
     update_confirm:'Update to the latest version? Code will be pulled, rebuilt, and the service restarted; the page will briefly disconnect.',
     update_restarting:'Update applied, restarting the service…',
@@ -1026,6 +1026,7 @@ function renderUpdateInfo(info){
   }
   if(info.dirty) html+=`<div class="proxy-result err">${esc(t('update_dirty_note'))}</div>`;
   if(!info.canSelfUpdate) html+=`<div class="proxy-result">${esc(t(info.mode==='docker'?'update_unsupported_docker':'update_unsupported_hint'))}</div>`;
+  else if(info.mode==='docker') html+=`<div class="proxy-result">${esc(t('update_docker_host'))}</div>`;
   if(!info.ok && info.error) html+=`<div class="proxy-result err">${esc(info.error)}</div>`;
   box.innerHTML=html;
   const apply=$('#updateApply');
@@ -1099,7 +1100,7 @@ async function waitForRestart(expected){
   await sleepMs(3000);
   const started=Date.now();
   const want=String(expected||'').toLowerCase();
-  while(Date.now()-started < 150000){
+  while(Date.now()-started < 300000){
     try{
       const r=await fetch('/api/update/ping',{cache:'no-store'});
       if(r.ok){
@@ -1112,11 +1113,8 @@ async function waitForRestart(expected){
             location.reload();
             return;
           }
-          res.className='proxy-result err'; res.textContent=t('update_verify_failed',(got||'-').slice(0,7));
-          updateBusy=false;
-          const a0=$('#updateApply'); if(a0){ a0.textContent=t('update_apply'); a0.disabled=false; }
-          const c0=$('#updateCheck'); if(c0) c0.disabled=false;
-          return;
+          // 宿主机重建期间旧容器仍在响应，提交号未变属正常，继续等待新容器
+          res.className='proxy-result'; res.textContent=t('update_restarting');
         }
       }
     }catch(e){ /* 服务重启期间连接失败属预期 */ }
