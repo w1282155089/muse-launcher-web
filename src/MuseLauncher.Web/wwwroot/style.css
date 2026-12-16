@@ -285,3 +285,5 @@ body.pink-fx .rail-avatar{box-shadow:0 4px 14px rgba(214,51,108,.35)}
 .cred-actions{flex-wrap:wrap;justify-content:flex-end;max-width:60%}
 .input.small{width:130px}
 @media(max-width:640px){.setting-row{flex-wrap:wrap}.cred-actions{max-width:100%;justify-content:flex-start}}
+.modal-head,.modal-foot{flex:0 0 auto;background:var(--bg);position:relative;z-index:2}
+.modal-body{flex:1 1 auto;min-height:0}
