@@ -1324,3 +1324,27 @@ if(xprefs().appPin){const pin=prompt('应用锁：输入 PIN');if(pin!==xprefs()
 applyXPrefs();
 
 window.addEventListener('message',e=>{if(e.data&&e.data.__musel==='checkpoint')toast('该账号需完成安全验证：请在真实浏览器打开 muse.ai 登录验证后，再回来重登',8000);});
+
+// ---- 全局设置折叠分组（安卓版样式） ----
+(function(){
+  const body=document.querySelector('#settingsModal .modal-body'); if(!body)return;
+  const groups=[
+    ['外观',['访问安全','修改账号密码','外观主题','界面语言','界面风格','粉色动漫特效','震动反馈']],
+    ['输入与页面',['回车换行','页内查找','页面字号','深链默认账号']],
+    ['自动化',['自动审批助手','主任务面板','本地共享区','插件系统']],
+    ['代理',['全局代理']],
+    ['数据',['加密凭证导出','加密凭证导入','账号备份','账号备份导入','草稿保险箱','存储管理','节点配额/到期提醒','导出当前对话','跨 AI 交接包']],
+    ['隐私通知',['发送前脱敏','通知勿扰','勿扰时段','分账号通知','应用锁','防截屏']],
+    ['关于',['脱敏诊断报告','首次引导','崩溃日志','清空标题索引','清空崩溃日志']],
+  ];
+  const rows=[...body.querySelectorAll(':scope > .setting-row')];
+  const titleOf=r=>(r.querySelector('b')?.textContent||'').trim();
+  for(const [name,titles] of groups){
+    const matched=rows.filter(r=>titles.includes(titleOf(r)));
+    if(!matched.length)continue;
+    const det=document.createElement('details');det.className='setting-group';
+    const sum=document.createElement('summary');sum.textContent=name;det.appendChild(sum);
+    matched[0].before(det);
+    matched.forEach(r=>det.appendChild(r));
+  }
+})();

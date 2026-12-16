@@ -287,3 +287,8 @@ body.pink-fx .rail-avatar{box-shadow:0 4px 14px rgba(214,51,108,.35)}
 @media(max-width:640px){.setting-row{flex-wrap:wrap}.cred-actions{max-width:100%;justify-content:flex-start}}
 .modal-head,.modal-foot{flex:0 0 auto;background:var(--bg);position:relative;z-index:2}
 .modal-body{flex:1 1 auto;min-height:0}
+.setting-group{flex:0 0 auto;display:flex;flex-direction:column;gap:12px}
+.setting-group>summary{list-style:none;cursor:pointer;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px;font-weight:600}
+.setting-group>summary::-webkit-details-marker{display:none}
+.setting-group>summary::before{content:'▸ ';color:var(--muted)}
+.setting-group[open]>summary::before{content:'▾ '}
