@@ -310,13 +310,12 @@ function ensureFrame(){
   if(currentId<0){ $('#emptyState').classList.remove('hidden'); return; }
   $('#emptyState').classList.add('hidden');
   let f=frames.get(currentId);
-  const acct=accounts.find(a=>a.id===currentId);
-  const wantSrc=acct?.directMode?'https://muse.ai/':`/muse/${currentId}/`;
+  const wantSrc=`/muse/${currentId}/`;
   if(f && f.dataset.src!==wantSrc){ f.remove(); frames.delete(currentId); f=null; }
   if(!f){
     f=document.createElement('iframe');
     f.className='frame';
-    if(!acct?.directMode) f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-storage-access-by-user-activation');
+    f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals allow-storage-access-by-user-activation');
     f.dataset.src=wantSrc;
     f.src=wantSrc;
     frames.set(currentId,f); box.appendChild(f);
@@ -384,7 +383,7 @@ async function saveConfig(){
   const file=$('#cfgAvatarFile').files[0];
   if(file){ avatarImageBase64=await fileToBase64(file); removeAvatarImage=false; }
   const body={name:$('#cfgName').value.trim(),avatar:$('#cfgAvatar').value.trim()||'m',
-    proxy:$('#cfgProxy').value.trim(),forceProxy:false,proxyEnabled:$('#cfgProxyEnabled').classList.contains('on'),directMode:$('#cfgDirectMode').classList.contains('on'),tags,avatarImageBase64,removeAvatarImage};
+    proxy:$('#cfgProxy').value.trim(),forceProxy:false,proxyEnabled:$('#cfgProxyEnabled').classList.contains('on'),tags,avatarImageBase64,removeAvatarImage};
   await api(`/api/accounts/${editingId}/config`,jsonOpts(body));
   await loadAll(); closeConfig(); toast(t('saved'));
 }
@@ -920,7 +919,6 @@ async function openConfig(a){
   $('#cfgAvatar').value=a.avatar||'m';
   $('#cfgProxy').value=a.proxy||'';
   $('#cfgProxyEnabled').classList.toggle('on',a.proxyEnabled!==false);
-  $('#cfgDirectMode').classList.toggle('on',!!a.directMode);
   $('#cfgTags').value=(a.tags||[]).join(', ');
   $('#proxyResult').textContent=''; $('#proxyResult').className='proxy-result';
   const prev=$('#configAvatarPreview');
@@ -1149,7 +1147,6 @@ $('#cfgCopyProxy').onclick=()=>{copyText($('#cfgProxy').value.trim());toast(t('c
 $('#cfgQrProxy').onclick=showQr;
 $('#cfgScanProxy').onclick=showScan;
 $('#cfgProxyEnabled').onclick=e=>e.currentTarget.classList.toggle('on');
-$('#cfgDirectMode').onclick=e=>e.currentTarget.classList.toggle('on');
 $('#presetAddCurrent').onclick=addCurrentPreset;
 $('#presetAddNode').onclick=async()=>{
   const addr=$('#presetNewNode').value.trim(); if(!addr){toast(t('proxy_empty'));return;}

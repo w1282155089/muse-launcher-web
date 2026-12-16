@@ -29,9 +29,6 @@ public class Account
     /// <summary>账号代理开关：关 = 不用账号代理也不继承全局，服务器直连。</summary>
     public bool ProxyEnabled { get; set; } = true;
 
-    /// <summary>直连模式：iframe 直接加载 muse.ai，走手机/浏览器自身网络，
-    /// 登录态存在浏览器里，不经服务器代理、账号不隔离。</summary>
-    public bool DirectMode { get; set; }
 
     /// <summary>标签（侧栏可按标签搜索）</summary>
     public List<string> Tags { get; set; } = new();
@@ -46,7 +43,6 @@ public class Account
         Proxy = Proxy,
         ForceProxy = ForceProxy,
         ProxyEnabled = ProxyEnabled,
-        DirectMode = DirectMode,
         Tags = new List<string>(Tags),
         Logged = Logged,
     };

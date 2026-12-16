@@ -15,7 +15,6 @@ public sealed class CredentialAccount
     public string Proxy { get; set; } = "";
     public bool ForceProxy { get; set; }
     public bool ProxyEnabled { get; set; } = true;
-    public bool DirectMode { get; set; }
     public List<string> Tags { get; set; } = new();
     public byte[]? AvatarImage { get; set; }
     public string AvatarExtension { get; set; } = "";
