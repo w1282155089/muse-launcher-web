@@ -18,13 +18,10 @@ root 权限交给公网可达的服务。因此采用触发器方案：
 
 1. 确认 `docker-compose.yml` 里已设置 `MUSEL_HOST_UPDATE: "1"`（仓库默认已开），
    且 `./data:/app/data` 卷映射保持不变。重新 `docker compose up -d --build` 使其生效。
-2. 安装监听脚本为 systemd 服务（把路径改成你的仓库实际路径）：
+2. 一键安装监听服务（自动写入仓库路径与当前用户）：
 
    ```bash
-   sudo cp scripts/systemd/muse-launcher-host-update.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now muse-launcher-host-update
-   systemctl status muse-launcher-host-update
+   sudo bash scripts/install-host-updater.sh
    ```
 
    没有 systemd 时也可以用 tmux/screen/nohup 前台跑：
