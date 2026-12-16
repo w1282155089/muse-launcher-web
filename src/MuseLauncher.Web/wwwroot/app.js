@@ -1333,7 +1333,7 @@ window.addEventListener('message',e=>{if(e.data&&e.data.__musel==='checkpoint')t
     ['代理',['全局代理']],
     ['数据',['云同步','加密凭证导出','加密凭证导入','账号备份','账号备份导入','草稿保险箱','存储管理','节点配额/到期提醒','导出当前对话','跨 AI 交接包']],
     ['隐私通知',['发送前脱敏','通知勿扰','勿扰时段','分账号通知','应用锁','防截屏']],
-    ['关于',['程序更新','脱敏诊断报告','首次引导','崩溃日志','清空标题索引','清空崩溃日志']],
+    ['关于',['程序更新','脱敏诊断报告','首次引导','崩溃日志','清空标题索引','清空崩溃日志','仓库地址']],
   ];
   const rows=[...body.querySelectorAll(':scope > .setting-row, :scope > .tool-row')];
   const titleOf=r=>(r.querySelector('b')?.textContent||'').trim();
