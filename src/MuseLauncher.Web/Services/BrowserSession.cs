@@ -119,6 +119,16 @@ public sealed class BrowserSession : IAsyncDisposable
         EnsureNotDisposed();
         var hasBody = HasBody(method, contentLength, requestHeaders);
         var idempotent = !hasBody && (method == HttpMethod.Get || method == HttpMethod.Head);
+        // 小请求体（登录表单/JSON 等）先缓冲：上游偶发重置连接时可自动重试，
+        // 否则登录提交一次重置就直接失败、刷新还要重新登录。大请求体仍流式转发不重试。
+        byte[]? bufferedBody = null;
+        if (hasBody && body is not null && contentLength is > 0 and <= 512 * 1024)
+        {
+            using var ms = new MemoryStream();
+            await body.CopyToAsync(ms, ct);
+            bufferedBody = ms.ToArray();
+        }
+        var retryable = idempotent || bufferedBody is not null;
         const int maxAttempts = 5;
         for (var attempt = 1; ; attempt++)
         {
@@ -129,7 +139,9 @@ public sealed class BrowserSession : IAsyncDisposable
                 await requestGate.WaitAsync(ct);
                 try
                 {
-                    resp = await SendOnceAsync(method, target, hasBody ? body : null,
+                    resp = await SendOnceAsync(method, target,
+                        bufferedBody is not null ? new MemoryStream(bufferedBody)
+                            : hasBody ? body : null,
                         contentLength, requestHeaders, ct);
                 }
                 finally { requestGate.Release(); }
@@ -143,7 +155,7 @@ public sealed class BrowserSession : IAsyncDisposable
                 }
                 return resp;
             }
-            catch (Exception ex) when (idempotent
+            catch (Exception ex) when (retryable
                 && (ex is HttpRequestException || ex is IOException || ex is TaskCanceledException)
                 && !ct.IsCancellationRequested)
             {
