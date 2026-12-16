@@ -465,6 +465,33 @@
         <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
       </button>
       </div>
+<div class="setting-divider"></div>
+<div class="setting-row"><div><b>界面风格</b><small>现代简洁（蓝灰）/ 粉色动漫</small></div><button id="x_stylePink" class="mini-btn">切到粉色动漫</button></div>
+<div class="setting-row"><div><b>粉色动漫特效</b><small>粉色风格下生效</small></div><button id="x_pinkFx" class="mini-btn">已关闭</button></div>
+<div class="setting-row"><div><b>震动反馈</b><small>关键操作轻震动（支持的设备）</small></div><button id="x_vibrate" class="mini-btn">已开启</button></div>
+<div class="setting-row"><div><b>回车换行</b><small>开：回车只换行，点发送才发</small></div><button id="x_enterNewline" class="mini-btn">已开启</button></div>
+<div class="setting-row"><div><b>页内查找</b><small>在当前页面里找文字</small></div><button id="x_findInPage" class="mini-btn">查找</button></div>
+<div class="setting-row"><div><b>页面字号</b><small>缩放网页文字（封顶 150%）</small></div><button id="x_fontScale" class="mini-btn">100%</button></div>
+<div class="setting-row"><div><b>深链默认账号</b><small>muse.ai 链接每次选账号打开</small></div><button id="x_deepLinkAcct" class="mini-btn">选择</button></div>
+<div class="setting-row"><div><b>账号备份</b><small>导出名称/代理/标签 JSON，不含登录态</small></div><button id="x_acctBackup" class="mini-btn">导出</button></div>
+<div class="setting-row"><div><b>账号备份导入</b><small>从 JSON 恢复账号配置</small></div><button id="x_acctRestore" class="mini-btn">导入</button></div>
+<div class="setting-row"><div><b>草稿保险箱</b><small>未发送输入按账号保存，清除全部</small></div><button id="x_draftClear" class="mini-btn">清除全部</button></div>
+<div class="setting-row"><div><b>存储管理</b><small>清网页缓存保登录</small></div><button id="x_storageMgr" class="mini-btn">打开</button></div>
+<div class="setting-row"><div><b>节点配额/到期提醒</b><small>基于流量统计提醒</small></div><button id="x_quotaRemind" class="mini-btn">设置</button></div>
+<div class="setting-row"><div><b>导出当前对话</b><small>Markdown 下载（已加载内容）</small></div><button id="x_exportChat" class="mini-btn">导出</button></div>
+<div class="setting-row"><div><b>跨 AI 交接包</b><small>打包当前对话发到另一账号续聊</small></div><button id="x_handoffPack" class="mini-btn">打包</button></div>
+<div class="setting-row"><div><b>发送前脱敏</b><small>扫描手机号/密钥/token，命中先提示</small></div><button id="x_sendDesensitize" class="mini-btn">已开启</button></div>
+<div class="setting-row"><div><b>通知勿扰</b><small>勿扰时段内后台通知不响</small></div><button id="x_dnd" class="mini-btn">已关闭</button></div>
+<div class="setting-row"><div><b>勿扰时段</b><small>点按切换常用时段</small></div><button id="x_dndRange" class="mini-btn">22:00-8:00</button></div>
+<div class="setting-row"><div><b>分账号通知</b><small>逐个账号开关后台通知</small></div><button id="x_perAcctNotify" class="mini-btn">设置</button></div>
+<div class="setting-row"><div><b>应用锁</b><small>打开启动器需输入 PIN</small></div><button id="x_appLock" class="mini-btn">已关闭</button></div>
+<div class="setting-row"><div><b>防截屏</b><small>切后台时模糊页面（网页版等效）</small></div><button id="x_antiCapture" class="mini-btn">已关闭</button></div>
+<div class="setting-row"><div><b>脱敏诊断报告</b><small>白名单字段，不含账密/聊天记录</small></div><button id="x_diagReport" class="mini-btn">分享</button></div>
+<div class="setting-row"><div><b>首次引导</b><small>重看使用说明</small></div><button id="x_firstGuide" class="mini-btn">查看</button></div>
+<div class="setting-row"><div><b>崩溃日志</b><small>点按查看前端错误日志</small></div><button id="x_crashLog" class="mini-btn">查看</button></div>
+<div class="setting-row"><div><b>清空标题索引</b><small>清除本地搜索索引</small></div><button id="x_clearTitleIndex" class="mini-btn">清空</button></div>
+<div class="setting-row"><div><b>清空崩溃日志</b><small></small></div><button id="x_clearCrashLog" class="mini-btn">清空</button></div>
+<input id="x_acctFile" type="file" accept=".json" hidden>
       <footer class="modal-foot">
         <button id="settingsClose" class="btn-primary" data-i18n="done">完成</button>
       </footer>

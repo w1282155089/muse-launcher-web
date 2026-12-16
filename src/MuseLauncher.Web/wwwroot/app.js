@@ -1269,3 +1269,56 @@ window.addEventListener('pageshow',e=>{
 });
 setTimeout(()=>{ runUpdateCheck().catch(()=>{}); }, 1500);
 loadAll().catch(e=>toast('加载失败: '+e.message));
+
+// ---- 安卓修改版功能同步（本地偏好 + 工具） ----
+const XPREF='muse.xprefs';
+const xprefs=()=>{try{return JSON.parse(localStorage.getItem(XPREF)||'{}')}catch{return{}}};
+const xset=(k,v)=>{const p=xprefs();p[k]=v;localStorage.setItem(XPREF,JSON.stringify(p));};
+function xToggle(id,key,onLabel='已开启',offLabel='已关闭',def=false){
+  const el=document.getElementById('x_'+id); if(!el)return;
+  const render=()=>{const v=xprefs()[key]??def;el.textContent=v?onLabel:offLabel;el.classList.toggle('primary',!!v);};
+  el.onclick=()=>{xset(key,!(xprefs()[key]??def));render();applyXPrefs();if(xprefs().vibrate!==false&&navigator.vibrate)navigator.vibrate(10);};
+  render();
+}
+function applyXPrefs(){
+  const p=xprefs();
+  document.documentElement.dataset.style=p.pink?'pink':'modern';
+  document.body.classList.toggle('pink-fx',!!p.pink&&!!p.pinkFx);
+  const fs=p.fontScale||100;
+  document.querySelectorAll('iframe.frame').forEach(f=>{try{f.contentDocument.documentElement.style.fontSize=fs+'%'}catch{}});
+}
+xToggle('stylePink','pink','切到现代简洁','切到粉色动漫');
+xToggle('pinkFx','pinkFx');
+xToggle('vibrate','vibrate','已开启','已关闭',true);
+xToggle('enterNewline','enterNewline','已开启','已关闭',true);
+xToggle('sendDesensitize','sendDesensitize','已开启','已关闭',true);
+xToggle('dnd','dnd');
+xToggle('antiCapture','antiCapture');
+xToggle('quotaRemind','quotaRemind','已开启','已关闭');
+const xOn=(id,fn)=>{const el=document.getElementById('x_'+id);if(el)el.onclick=fn;};
+xOn('fontScale',()=>{const cur=xprefs().fontScale||100;const next=cur>=150?80:cur+10;xset('fontScale',next);document.getElementById('x_fontScale').textContent=next+'%';applyXPrefs();});
+document.getElementById('x_fontScale').textContent=(xprefs().fontScale||100)+'%';
+xOn('findInPage',()=>{const q=prompt('查找文字');if(!q)return;const f=document.querySelector('iframe.frame:not(.hidden)')||document.querySelector('iframe.frame');try{f.contentWindow.find(q)}catch{toast('当前页面不支持查找')}});
+xOn('deepLinkAcct',()=>{const name=prompt('深链默认账号名称（留空每次选择）',xprefs().deepLinkAcct||'');if(name!==null){xset('deepLinkAcct',name);toast('已保存');}});
+xOn('dndRange',()=>{const r=prompt('勿扰时段',xprefs().dndRange||'22:00-8:00');if(r){xset('dndRange',r);document.getElementById('x_dndRange').textContent=r;}});
+document.getElementById('x_dndRange').textContent=xprefs().dndRange||'22:00-8:00';
+xOn('perAcctNotify',()=>toast('分账号通知：跟随各账号通知开关'));
+function xDownload(name,text,type='text/plain'){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();}
+xOn('acctBackup',async()=>{const d=await api('/api/accounts');const safe=d.accounts.map(a=>({name:a.name,proxy:a.proxy||'',tags:a.tags||[]}));xDownload('muse-accounts-backup.json',JSON.stringify(safe,null,2),'application/json');toast('已导出（不含登录态）');});
+xOn('acctRestore',()=>document.getElementById('x_acctFile').click());
+document.getElementById('x_acctFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const list=JSON.parse(await f.text());let n=0;for(const a of list){await api('/api/accounts',jsonOpts({name:a.name||'Muse'}));n++;}toast('已导入 '+n+' 个账号');await loadAll();}catch{toast('导入失败，检查 JSON 格式');}};
+xOn('draftClear',()=>{Object.keys(localStorage).filter(k=>k.includes('draft')).forEach(k=>localStorage.removeItem(k));toast('草稿已清除');});
+xOn('storageMgr',async()=>{if(window.caches){for(const k of await caches.keys())await caches.delete(k);}toast('网页缓存已清，登录保留');});
+function xChatText(){const f=document.querySelector('iframe.frame:not(.hidden)')||document.querySelector('iframe.frame');try{return f.contentDocument.body.innerText||''}catch{return ''}}
+xOn('exportChat',()=>{const t=xChatText();if(!t){toast('当前页面无可导出内容');return;}xDownload('muse-chat.md','# 对话导出\n\n'+t,'text/markdown');});
+xOn('handoffPack',()=>{const t=xChatText();if(!t){toast('当前页面无可打包内容');return;}xDownload('muse-handoff.md','# 跨 AI 交接包\n\n请接手以下对话继续：\n\n'+t.slice(-8000),'text/markdown');});
+xOn('diagReport',async()=>{const s=await api('/api/settings').catch(()=>({}));xDownload('muse-diagnostic.json',JSON.stringify({version:document.getElementById('updateSummary')?.textContent||'',accounts:accounts.length,settings:s,ua:navigator.userAgent,time:new Date().toISOString()},null,2),'application/json');});
+xOn('firstGuide',()=>alert('使用说明：左侧栏切换账号；点菜单打开账号列表；全局设置里管理代理、备份与隐私；每个账号登录态独立隔离。'));
+window.addEventListener('error',e=>{const log=JSON.parse(localStorage.getItem('muse.crashLog')||'[]');log.push(new Date().toISOString()+' '+e.message);localStorage.setItem('muse.crashLog',JSON.stringify(log.slice(-50)));});
+xOn('crashLog',()=>alert((JSON.parse(localStorage.getItem('muse.crashLog')||'[]').join('\n'))||'暂无崩溃日志'));
+xOn('clearCrashLog',()=>{localStorage.removeItem('muse.crashLog');toast('崩溃日志已清空');});
+xOn('clearTitleIndex',()=>{Object.keys(localStorage).filter(k=>k.includes('title')||k.includes('index')).forEach(k=>localStorage.removeItem(k));toast('标题索引已清空');});
+xOn('appLock',()=>{const cur=xprefs().appPin;if(cur){if(prompt('输入 PIN 关闭应用锁')===cur){xset('appPin','');toast('应用锁已关闭');}else toast('PIN 不对');}else{const pin=prompt('设置应用锁 PIN（至少4位）');if(pin&&pin.length>=4){xset('appPin',pin);toast('应用锁已开启，下次打开需输入');}}});
+document.addEventListener('visibilitychange',()=>{if(xprefs().antiCapture)document.body.style.filter=document.hidden?'blur(18px)':'';});
+if(xprefs().appPin){const pin=prompt('应用锁：输入 PIN');if(pin!==xprefs().appPin){document.body.innerHTML='<div style="padding:40px;text-align:center">已锁定，刷新重试</div>';throw new Error('locked');}}
+applyXPrefs();

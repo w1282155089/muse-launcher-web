@@ -275,3 +275,6 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
   .drawer{width:88vw}
   .task-panel{right:8px;left:8px;width:auto}
 }
+
+:root[data-style="pink"]{--bg:#fff5f8;--surface:#fff;--surface2:#fdf2f7;--surface3:#f3e8ff;--text:#831843;--muted:#9d6b82;--border:#f3d9e6;--blue:#d6336c;--blue2:#c2255c}
+body.pink-fx .rail-avatar{box-shadow:0 4px 14px rgba(214,51,108,.35)}
