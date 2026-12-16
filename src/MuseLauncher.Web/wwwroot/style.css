@@ -278,3 +278,10 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 
 :root[data-style="pink"]{--bg:#fff5f8;--surface:#fff;--surface2:#fdf2f7;--surface3:#f3e8ff;--text:#831843;--muted:#9d6b82;--border:#f3d9e6;--blue:#d6336c;--blue2:#c2255c}
 body.pink-fx .rail-avatar{box-shadow:0 4px 14px rgba(214,51,108,.35)}
+/* 设置页排版修复：卡片不收缩、不重叠，输入区换行 */
+.modal-body>.setting-row,.modal-body>.tool-row{flex:0 0 auto}
+.modal-body{gap:12px}
+.setting-row>div:first-child{min-width:0;flex:1}
+.cred-actions{flex-wrap:wrap;justify-content:flex-end;max-width:60%}
+.input.small{width:130px}
+@media(max-width:640px){.setting-row{flex-wrap:wrap}.cred-actions{max-width:100%;justify-content:flex-start}}
