@@ -304,3 +304,9 @@ body.pink-fx .rail-avatar{box-shadow:0 4px 14px rgba(214,51,108,.35)}
 .setting-group{border:1px solid var(--border);border-radius:16px;padding:10px;background:var(--surface2)}
 .setting-group>summary{background:transparent;border:0;padding:8px 8px 4px}
 .setting-group .setting-row,.setting-group .tool-row{background:var(--surface)}
+/* 账号列表紧凑化 + 边框区分 */
+.acc-row{padding:8px 10px;gap:10px;border:1px solid var(--border);border-radius:12px;margin-bottom:8px}
+.acc-row.active{border-color:var(--blue);background:rgba(37,99,235,.07)}
+.acc-row .rail-avatar,.acc-avatar{width:36px;height:36px;border-radius:10px;font-size:15px}
+.acc-name{font-size:14px}
+.acc-sub{font-size:11px;white-space:nowrap}
