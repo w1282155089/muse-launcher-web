@@ -475,3 +475,10 @@ input::placeholder{color:var(--muted);opacity:.75}
   .btn-primary{min-width:0}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+/* 抽屉底部固定（添加/合并/全局设置），账号列表独立滑动 */
+.drawer{overflow:hidden}
+.drawer-head,.drawer-sub,#toolsBox,.search-wrap,.drawer-add-row,.drawer-footnote,.fork-note,.settings-entry{flex:0 0 auto}
+.account-list{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px}
+.drawer-add-row{padding-top:10px;border-top:1px solid var(--border)}
+.drawer-add-row .add-card{padding:10px 12px}
+.settings-entry{width:100%;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:14px 16px;margin-top:10px;color:var(--text)}
