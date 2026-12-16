@@ -1333,18 +1333,29 @@ window.addEventListener('message',e=>{if(e.data&&e.data.__musel==='checkpoint')t
     ['输入与页面',['回车换行','页内查找','页面字号','深链默认账号']],
     ['自动化',['自动审批助手','主任务面板','本地共享区','插件系统']],
     ['代理',['全局代理']],
-    ['数据',['加密凭证导出','加密凭证导入','账号备份','账号备份导入','草稿保险箱','存储管理','节点配额/到期提醒','导出当前对话','跨 AI 交接包']],
+    ['数据',['云同步','加密凭证导出','加密凭证导入','账号备份','账号备份导入','草稿保险箱','存储管理','节点配额/到期提醒','导出当前对话','跨 AI 交接包']],
     ['隐私通知',['发送前脱敏','通知勿扰','勿扰时段','分账号通知','应用锁','防截屏']],
-    ['关于',['脱敏诊断报告','首次引导','崩溃日志','清空标题索引','清空崩溃日志']],
+    ['关于',['程序更新','脱敏诊断报告','首次引导','崩溃日志','清空标题索引','清空崩溃日志']],
   ];
-  const rows=[...body.querySelectorAll(':scope > .setting-row')];
+  const rows=[...body.querySelectorAll(':scope > .setting-row, :scope > .tool-row')];
   const titleOf=r=>(r.querySelector('b')?.textContent||'').trim();
+  const order=['外观','输入与页面','自动化','代理','数据','隐私通知','关于'];
+  groups.sort((a,b)=>order.indexOf(a[0])-order.indexOf(b[0]));
   for(const [name,titles] of groups){
     const matched=rows.filter(r=>titles.includes(titleOf(r)));
     if(!matched.length)continue;
     const det=document.createElement('details');det.className='setting-group';
     const sum=document.createElement('summary');sum.textContent=name;det.appendChild(sum);
-    matched[0].before(det);
     matched.forEach(r=>det.appendChild(r));
+    body.appendChild(det);
   }
 })();
+
+// ESC 关闭最上层弹窗
+document.addEventListener('keydown',e=>{
+  if(e.key!=='Escape')return;
+  const open=[...document.querySelectorAll('.modal:not(.hidden)')];
+  if(!open.length)return;
+  const top=open[open.length-1]; top.classList.add('hidden');
+  if(top.id==='settingsModal')loadAll();
+});

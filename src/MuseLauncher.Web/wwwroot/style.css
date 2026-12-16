@@ -293,3 +293,9 @@ body.pink-fx .rail-avatar{box-shadow:0 4px 14px rgba(214,51,108,.35)}
 .setting-group>summary::before{content:'▸ ';color:var(--muted)}
 .setting-group[open]>summary::before{content:'▾ '}
 .setting-group:not([open])>*:not(summary){display:none!important}
+/* 美化修复：开关不被裁切、长文本换行、无横向滚动 */
+.setting-row{overflow:hidden}
+.setting-row .toggle{flex:0 0 auto}
+.diag-info,.proxy-result{word-break:break-all;white-space:pre-wrap}
+.modal-body{overflow-x:hidden}
+.tool-row{flex:0 0 auto}
