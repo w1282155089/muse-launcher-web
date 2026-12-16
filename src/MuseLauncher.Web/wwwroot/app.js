@@ -1232,13 +1232,13 @@ document.addEventListener('visibilitychange',()=>{
   hiddenAt=0;
   const f=frames.get(currentId);
   if(!f) return;
-  try{ f.contentWindow.location.reload(); }
-  catch(e){ f.src=`/muse/${currentId}/`; }
+  // 不能 location.reload()：iframe 地址已被规范化为根路径，刷新会把启动器首页刷进 iframe 套娃
+  f.src=`/muse/${currentId}/`;
 });
 window.addEventListener('pageshow',e=>{
   if(!e.persisted) return;
   const f=frames.get(currentId);
-  if(f){ try{ f.contentWindow.location.reload(); }catch(err){ f.src=`/muse/${currentId}/`; } }
+  if(f) f.src=`/muse/${currentId}/`;
 });
 setTimeout(()=>{ runUpdateCheck().catch(()=>{}); }, 1500);
 loadAll().catch(e=>toast('加载失败: '+e.message));

@@ -185,7 +185,12 @@ app.Use(async (ctx, next) =>
     // 启动器自身的静态资源绝不能被账号 Referer 兜底代理：
     // 站点 iframe 内仍可能带着 /muse/{id} 的 Referer 请求 /style.css 等，
     // 一旦被代理到 muse.ai 会返回 401，整个页面就会失去样式（裸 HTML）。
-    if (path is "/" or "/index.html" or "/style.css" or "/app.js" or "/qrcode.min.js" or "/favicon.ico")
+    // iframe 内导航到根路径（地址规范化后刷新）不能给启动器首页，否则套娃；
+    // 落到下面按账号 Cookie 代理回该账号的站点首页
+    var iframeRootNav = path == "/"
+        && ctx.Request.Headers["Sec-Fetch-Dest"].ToString().Equals("iframe", StringComparison.OrdinalIgnoreCase);
+    if (!iframeRootNav
+        && path is "/" or "/index.html" or "/style.css" or "/app.js" or "/qrcode.min.js" or "/favicon.ico")
     {
         await next();
         return;
