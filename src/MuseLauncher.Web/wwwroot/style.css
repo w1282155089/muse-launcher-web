@@ -106,6 +106,8 @@ svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .settings-entry:hover{background:var(--surface2);color:var(--text)}
 
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:40;display:flex;align-items:center;justify-content:center;padding:20px}
+/* 从全局设置里打开的二级弹窗必须盖在全局设置之上（同 z-index 时 DOM 顺序靠后者胜出） */
+#webdavModal,#updateModal,#gproxyModal{z-index:50}
 .modal-card{width:100%;max-width:440px;background:var(--surface);border-radius:18px;box-shadow:var(--shadow);overflow:hidden;max-height:90vh;display:flex;flex-direction:column}
 .modal-card.wide{max-width:560px}
 .modal-head{display:flex;align-items:center;gap:10px;padding:18px 20px;border-bottom:1px solid var(--border)}

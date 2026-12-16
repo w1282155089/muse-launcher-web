@@ -205,6 +205,27 @@ function applyI18n(){
   $$('[data-i18n]').forEach(el=>el.textContent=t(el.dataset.i18n));
   $$('[data-i18n-ph]').forEach(el=>el.placeholder=t(el.dataset.i18nPh));
   syncToolsToggle();
+// 返回键关闭弹窗：弹窗打开时压一条历史记录，popstate 时关掉最上层弹窗而不是离开页面
+let modalHistoryDepth=0;
+const modalObserver=new MutationObserver(muts=>{
+  for(const m of muts){
+    const el=m.target;
+    if(!el.classList.contains('hidden') && !el.dataset.histPushed){
+      el.dataset.histPushed='1'; modalHistoryDepth++;
+      history.pushState({modal:el.id},'');
+    }
+    if(el.classList.contains('hidden')) delete el.dataset.histPushed;
+  }
+});
+$$('.modal').forEach(el=>modalObserver.observe(el,{attributes:true,attributeFilter:['class']}));
+window.addEventListener('popstate',()=>{
+  const open=$$('.modal:not(.hidden)');
+  if(!open.length) return;
+  const top=open[open.length-1];
+  delete top.dataset.histPushed;
+  top.classList.add('hidden');
+  if(top.id==='settingsModal') loadAll();
+});
   updateUpdateSummary();
 }
 
