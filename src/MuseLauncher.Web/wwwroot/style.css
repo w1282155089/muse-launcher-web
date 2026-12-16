@@ -325,6 +325,9 @@ body.pink-fx .rail-avatar{box-shadow:0 4px 14px rgba(214,51,108,.35)}
 .drawer-add-row .add-card{padding:8px 12px}
 .drawer-add-row{margin-top:2px}
 
-/* 弹窗内容块不收缩，日志框完整显示 */
-.modal-body>*{flex:0 0 auto}
+/* 弹窗内容块不收缩，日志框完整显示；分组不用 flex，避免折叠时占满展开高度 */
+.modal-body>.field,.modal-body>pre,.modal-body>.node-list,.modal-body>.hint-block,.modal-body>.wide-btn{flex:0 0 auto}
 .core-log{max-height:160px;white-space:pre-wrap;word-break:break-all;line-height:1.5}
+.setting-group{display:block;padding:10px 12px}
+.setting-group>summary{padding:6px 8px}
+.setting-group[open]>summary{margin-bottom:10px}
