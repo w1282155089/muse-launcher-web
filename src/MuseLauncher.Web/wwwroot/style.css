@@ -299,3 +299,8 @@ body.pink-fx .rail-avatar{box-shadow:0 4px 14px rgba(214,51,108,.35)}
 .diag-info,.proxy-result{word-break:break-all;white-space:pre-wrap}
 .modal-body{overflow-x:hidden}
 .tool-row{flex:0 0 auto}
+/* 统一行样式（程序更新式）+ 分组包含关系 */
+.setting-row,.tool-row{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:14px 16px;width:100%;text-align:left}
+.setting-group{border:1px solid var(--border);border-radius:16px;padding:10px;background:var(--surface2)}
+.setting-group>summary{background:transparent;border:0;padding:8px 8px 4px}
+.setting-group .setting-row,.setting-group .tool-row{background:var(--surface)}
