@@ -766,6 +766,20 @@ app.MapPost("/api/proxy-nodes/{id}/test", async (string id) =>
     });
 });
 
+// 清除全局节点上次测试结果
+app.MapPost("/api/proxy-nodes/clear-tests", () =>
+{
+    state.Features.GlobalProxy.Save(g =>
+    {
+        foreach (var n in g.Nodes)
+        {
+            n.Status = "unknown"; n.LastMs = null; n.MuseMs = null;
+            n.ExitIp = null; n.MuseReachable = null; n.CheckedAt = null;
+        }
+    });
+    return Results.Json(Ok());
+});
+
 // 从当前账号预设导入为全局节点
 app.MapPost("/api/proxy-nodes/import-presets", async (ImportPresetsReq req) =>
 {
@@ -1139,6 +1153,46 @@ app.MapPost("/api/presets/{id:long}/{nodeId}/use", async (long id, string nodeId
             foreach (var n in pp.Nodes) n.InUse = n.Id == nodeId;
     });
     await state.InvalidateSessionAsync(id);
+    return Results.Json(Ok());
+});
+
+// 账号预设节点测速：结果保存到该账号预设，刷新/重启后仍在
+app.MapPost("/api/presets/{id:long}/{nodeId}/test", async (long id, string nodeId) =>
+{
+    var node = state.Features.PresetFor(id).Nodes.FirstOrDefault(n => n.Id == nodeId);
+    if (node is null) return Results.Json((object)new { ok = false, error = "预设不存在" });
+    var r = await RunProxyTestAsync(node.Address, core);
+    state.Features.Presets.Save(d =>
+    {
+        if (d.Accounts.TryGetValue(id.ToString(), out var p) && p is not null)
+        {
+            var n = p.Nodes.FirstOrDefault(x => x.Id == nodeId);
+            if (n is null) return;
+            n.Status = r.Ok ? "ok" : "fail";
+            n.LastMs = r.Ms; n.MuseMs = r.MuseMs; n.ExitIp = r.Ip;
+            n.MuseReachable = r.MuseReachable;
+            n.CheckedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        }
+    });
+    return Results.Json((object)new
+    {
+        ok = r.Ok, ms = r.Ms, museMs = r.MuseMs, ip = r.Ip, protocol = r.Protocol,
+        museReachable = r.MuseReachable, note = r.Note, error = r.Error,
+    });
+});
+
+// 清除该账号预设的上次测试结果
+app.MapPost("/api/presets/{id:long}/clear-tests", (long id) =>
+{
+    state.Features.Presets.Save(d =>
+    {
+        if (d.Accounts.TryGetValue(id.ToString(), out var p) && p is not null)
+            foreach (var n in p.Nodes)
+            {
+                n.Status = "unknown"; n.LastMs = null; n.MuseMs = null;
+                n.ExitIp = null; n.MuseReachable = null; n.CheckedAt = null;
+            }
+    });
     return Results.Json(Ok());
 });
 

@@ -63,16 +63,6 @@
         <span class="tool-text"><b data-i18n="macros">宏库</b><small data-i18n="macros_summary">提示词模板一键插入</small></span>
         <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
       </button>
-      <button id="toolWebdav" class="tool-row">
-        <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M6 17a4 4 0 01.9-7.9A6 6 0 0118 11a3 3 0 011 6H6z"/><path d="M12 12v6M9 15l3 3 3-3"/></svg></span>
-        <span class="tool-text"><b data-i18n="webdav_sync">云同步</b><small id="webdavSummary" data-i18n="webdav_summary">未配置 · 点按设置 WebDAV</small></span>
-        <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-      </button>
-      <button id="toolUpdate" class="tool-row">
-        <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-3-6.7"/><path d="M21 3v6h-6"/></svg></span>
-        <span class="tool-text"><b data-i18n="update_title">程序更新</b><small id="updateSummary" data-i18n="update_summary_default">当前版本 · 点按检查更新</small></span>
-        <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
-      </button>
       </div>
     </div>
     <div class="search-wrap">
@@ -142,8 +132,11 @@
           <label><span data-i18n="node_presets">节点预设</span> <span id="presetCount" class="muted-inline">0</span></label>
           <small data-i18n="node_presets_hint">把常用节点存为账号预设，点“使用”即可一键填入本账号，一次一个，不干扰全局</small>
           <div id="presetList" class="preset-list"></div>
+          <input id="presetNewNode" class="input" placeholder="粘贴节点链接 vless:// vmess:// trojan:// ss:// 或代理地址">
           <div class="proxy-chips">
+            <button id="presetAddNode" class="mini-btn primary" data-i18n="preset_add_node">+ 添加节点</button>
             <button id="presetAddCurrent" class="mini-btn" data-i18n="add_current">+ 添加当前</button>
+            <button id="presetClearTests" class="mini-btn" data-i18n="clear_tests">清除测试结果</button>
           </div>
           <div class="setting-row compact">
             <div><b data-i18n="preset_autosync">节点预设上的自动同步</b><small data-i18n="preset_autosync_hint">当预设在页面上被自动切换到别的节点时同步选中项（默认关闭）</small></div>
@@ -239,6 +232,7 @@
         <div id="gproxyNodes" class="node-list"></div>
         <button id="gproxyAdd" class="wide-btn" data-i18n="gproxy_add">+ 添加全局节点（粘贴代理行）</button>
         <button id="gproxyImportPreset" class="wide-btn ghost" data-i18n="gproxy_import_preset">从当前账号预设导入</button>
+        <button id="gproxyClearTests" class="wide-btn ghost" data-i18n="clear_tests">清除测试结果</button>
         <div class="setting-divider"></div>
         <div class="field">
           <label data-i18n="proxyctl_source">proxyctl 节点源</label>
@@ -455,6 +449,17 @@
           <input id="setGlobalProxy" class="input" placeholder="socks5://user:pass@host:1080">
           <div id="gproxyResult" class="proxy-result"></div>
         </div>
+        <div class="setting-divider"></div>
+      <button id="toolWebdav" class="tool-row">
+        <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M6 17a4 4 0 01.9-7.9A6 6 0 0118 11a3 3 0 011 6H6z"/><path d="M12 12v6M9 15l3 3 3-3"/></svg></span>
+        <span class="tool-text"><b data-i18n="webdav_sync">云同步</b><small id="webdavSummary" data-i18n="webdav_summary">未配置 · 点按设置 WebDAV</small></span>
+        <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+      </button>
+      <button id="toolUpdate" class="tool-row">
+        <span class="tool-icon"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-3-6.7"/><path d="M21 3v6h-6"/></svg></span>
+        <span class="tool-text"><b data-i18n="update_title">程序更新</b><small id="updateSummary" data-i18n="update_summary_default">当前版本 · 点按检查更新</small></span>
+        <svg class="chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+      </button>
       </div>
       <footer class="modal-foot">
         <button id="settingsClose" class="btn-primary" data-i18n="done">完成</button>

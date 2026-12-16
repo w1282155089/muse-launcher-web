@@ -57,7 +57,7 @@ const I18N = {
     gp_sub_expand:'点击展开节点列表', gp_sub_collapse:'点击收起节点列表',
     gp_sub_no_nodes:'该订阅暂无可用节点', gp_sub_use:'使用', gp_sub_loading:'加载节点…',
     tools_expand:'展开工具', tools_collapse:'收起工具',
-    node_test:'测速', node_testing:'测速中…', node_test_all:'测速全部',
+    node_test:'测速', node_testing:'测速中…', node_test_all:'测速全部', clear_tests:'清除测试结果', preset_add_node:'+ 添加节点',
     gp_starting:'正在启动…', gp_applied:'已生效：', gp_via_core:'经内置内核', proxy_empty:'请填写代理或节点链接',
     proxyctl_source:'proxyctl 节点源', proxyctl_hint:'填入 proxyctl 面板地址与密码，一键拉取其节点（可选）',
     save_source:'保存来源', pull_nodes:'拉取节点',
@@ -153,7 +153,7 @@ const I18N = {
     gp_sub_expand:'Click to expand node list', gp_sub_collapse:'Click to collapse node list',
     gp_sub_no_nodes:'No usable nodes in this subscription', gp_sub_use:'Use', gp_sub_loading:'Loading nodes…',
     tools_expand:'Expand tools', tools_collapse:'Collapse tools',
-    node_test:'Test', node_testing:'Testing…', node_test_all:'Test all',
+    node_test:'Test', node_testing:'Testing…', node_test_all:'Test all', clear_tests:'Clear test results', preset_add_node:'+ Add node',
     gp_starting:'Starting…', gp_applied:'Active:', gp_via_core:'via built-in core', proxy_empty:'Enter a proxy or node link',
     proxyctl_source:'proxyctl node source', proxyctl_hint:'Enter proxyctl panel URL and password to pull its nodes (optional)',
     save_source:'Save source', pull_nodes:'Pull nodes',
@@ -215,7 +215,9 @@ const state = { nodes: [], gproxyEnabled: false, mergeIds: new Set() };
 let toolsCollapsed = localStorage.getItem('muse.toolsCollapsed')==='1';
 const subExpanded = new Set();
 const subCache = new Map(); // 订阅 id -> 节点列表
-const nodeTestResults = new Map(); // `${subId}::${raw}` -> 测速结果
+const nodeTestResults = new Map(); // `${subId}::${raw}` -> 测速结果（持久化，刷新不丢）
+try{ for(const [k,v] of Object.entries(JSON.parse(localStorage.getItem('muse.nodeTests')||'{}'))) nodeTestResults.set(k,v); }catch(e){}
+function saveNodeTests(){ try{ localStorage.setItem('muse.nodeTests',JSON.stringify(Object.fromEntries([...nodeTestResults].filter(([,v])=>!v.pending)))); }catch(e){} }
 let updateInfo = null, updateBusy = false;
 
 // ---------- api ----------
@@ -695,7 +697,7 @@ async function testSubNode(subId, raw, row){
     res={ok:!!r.ok, ms:r.ms||0, museReachable:r.museReachable, museMs:r.museMs||0,
       error:r.error||r.msg||'', note:r.note||''};
   }catch(e){ res={ok:false,error:e.message||String(e)}; }
-  nodeTestResults.set(key,res);
+  nodeTestResults.set(key,res); saveNodeTests();
   if(row?.isConnected){
     if(resEl) resEl.innerHTML=nodeResultHtml(res);
     if(btn){ btn.disabled=false; btn.textContent=t('node_test'); }
@@ -908,13 +910,18 @@ async function loadPreset(id){
   const list=$('#presetList'); list.innerHTML='';
   (p.nodes||[]).forEach(n=>{
     const card=document.createElement('div'); card.className='preset-card'+(n.inUse?' inuse':'');
-    card.innerHTML=`<div class="node-addr">${esc(n.address)}${n.inUse?' <span class="status-pill ok">★</span>':''}</div>
+    card.innerHTML=`<div class="node-addr">${esc(n.address)}${n.inUse?' <span class="status-pill ok">★</span>':''} <span class="status-pill ${n.status||'unknown'}">${esc(n.status||'unknown')}</span></div>
       ${n.remark?`<div class="node-remark">${esc(n.remark)}</div>`:''}
+      ${n.exitIp?`<div class="node-remark">出口 ${esc(n.exitIp)} · ${n.lastMs??'-'}ms</div>`:''}
+      ${n.museReachable===true?`<div class="node-remark t-ok">muse.ai ✓${n.museMs?' '+n.museMs+'ms':''}</div>`
+        :n.museReachable===false?`<div class="node-remark t-fail">muse.ai ✗</div>`:''}
       <div class="preset-actions">
         <button class="mini-btn primary" data-a="use">${esc(t('use'))}</button>
+        <button class="mini-btn" data-a="test">${esc(t('node_test'))}</button>
         <button class="mini-btn" data-a="del">${esc(t('del'))}</button>
       </div>`;
     card.querySelector('[data-a="use"]').onclick=async()=>{await api(`/api/presets/${id}/${n.id}/use`,{method:'POST'});$('#cfgProxy').value=n.address;await loadPreset(id);toast(t('saved'));};
+    card.querySelector('[data-a="test"]').onclick=async(e)=>{e.target.textContent='…';const r=await api(`/api/presets/${id}/${n.id}/test`,{method:'POST'});toast(r.ok?`${t('proxy_ok')} ${r.ms}ms`:`${t('proxy_fail')}: ${r.error||''}`);await loadPreset(id);};
     card.querySelector('[data-a="del"]').onclick=async()=>{await api(`/api/presets/${id}/${n.id}`,{method:'DELETE'});await loadPreset(id);};
     list.appendChild(card);
   });
@@ -1114,6 +1121,14 @@ $('#cfgCopyProxy').onclick=()=>{copyText($('#cfgProxy').value.trim());toast(t('c
 $('#cfgQrProxy').onclick=showQr;
 $('#cfgScanProxy').onclick=showScan;
 $('#presetAddCurrent').onclick=addCurrentPreset;
+$('#presetAddNode').onclick=async()=>{
+  const addr=$('#presetNewNode').value.trim(); if(!addr){toast(t('proxy_empty'));return;}
+  const r=await api(`/api/presets/${editingId}`,jsonOpts({address:addr,remark:''}));
+  if(r.ok){ $('#presetNewNode').value=''; toast(t('saved')); } else toast(r.msg||t('proxy_fail'));
+  await loadPreset(editingId);
+};
+$('#presetClearTests').onclick=async()=>{ await api(`/api/presets/${editingId}/clear-tests`,{method:'POST'}); await loadPreset(editingId); toast(t('saved')); };
+$('#gproxyClearTests').onclick=async()=>{ await api('/api/proxy-nodes/clear-tests',{method:'POST'}); nodeTestResults.clear(); saveNodeTests(); await loadGproxyNodes(); toast(t('saved')); };
 $('#presetAutoSync').onclick=async(e)=>{e.currentTarget.classList.toggle('on');await pushPresetOptions();};
 $('#presetHeartbeat').onclick=async(e)=>{e.currentTarget.classList.toggle('on');await pushPresetOptions();};
 $('#diagRefresh').onclick=refreshDiagnostics;
