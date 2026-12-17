@@ -321,6 +321,19 @@ function ensureFrame(){
     frames.set(currentId,f); box.appendChild(f);
   }
   f.classList.remove('hidden');
+  scheduleFrameEviction();
+}
+// 连接优化（学安卓版 WebView 池回收）：非当前账号 iframe 隐藏 60 秒后卸载，
+// 避免多个账号网关长连接同时挂着互踢/抢资源；切回时重新加载，登录态在服务器不丢。
+let frameEvictTimer=null;
+function scheduleFrameEviction(){
+  if(frameEvictTimer) clearTimeout(frameEvictTimer);
+  frameEvictTimer=setTimeout(()=>{
+    if(state.mergeIds && state.mergeIds.size>1) return;
+    for(const [id,fr] of [...frames.entries()]){
+      if(id!==currentId){ fr.remove(); frames.delete(id); }
+    }
+  },60000);
 }
 
 // ---------- drawer ----------
