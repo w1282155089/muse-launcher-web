@@ -1613,8 +1613,11 @@ async Task ProxyWebSocketAsync(HttpContext ctx, BrowserSession session,
     }
     catch (Exception ex)
     {
-        app.Logger.LogWarning("proxy-websocket-failed host={Host} path={Path} error={Error}",
-            host, targetPath.Split('?')[0], ex.Message);
+        var wsStatus = ex is System.Net.WebSockets.WebSocketException wse
+            ? (int?)wse.WebSocketErrorCode : null;
+        app.Logger.LogWarning("proxy-websocket-failed host={Host} path={Path} error={Error} inner={Inner} code={Code}",
+            host, targetPath.Split('?')[0], ex.Message,
+            ex.InnerException?.Message ?? "", wsStatus);
         ctx.Response.StatusCode = 502;
         return;
     }
