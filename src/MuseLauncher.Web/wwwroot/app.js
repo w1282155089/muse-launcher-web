@@ -1253,7 +1253,10 @@ syncToolsToggle();
 let hiddenAt=0;
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){ hiddenAt=Date.now(); return; }
-  if(!hiddenAt||Date.now()-hiddenAt<20000) return;
+  // 桌面浏览器切标签页不会冻结连接，阈值放宽到 10 分钟，避免回来就刷新丢草稿/滚动位置；
+  // 移动端后台会冻结页面，保持 20 秒快速重连
+  const threshold=/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)?20000:600000;
+  if(!hiddenAt||Date.now()-hiddenAt<threshold) return;
   hiddenAt=0;
   const f=frames.get(currentId);
   if(!f) return;
