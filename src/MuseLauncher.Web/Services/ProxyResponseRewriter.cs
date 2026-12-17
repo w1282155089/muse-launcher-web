@@ -271,8 +271,14 @@ if(window.EventSource){var OE=window.EventSource;
   NE.prototype=OE.prototype;NE.CONNECTING=OE.CONNECTING;NE.OPEN=OE.OPEN;NE.CLOSED=OE.CLOSED;
   window.EventSource=NE;}
 if(window.WebSocket){var OW=window.WebSocket;
-  var NW=function(u,protocols){try{u=fixWs(String(u));}catch(e){}
-    return protocols!==undefined?new OW(u,protocols):new OW(u);};
+  var NW=function(u,protocols){var orig=String(u);try{u=fixWs(orig);}catch(e){}
+    var ws=protocols!==undefined?new OW(u,protocols):new OW(u);
+    try{var oh='';try{oh=new URL(orig).host;}catch(e2){}
+      var diag=function(ev,code){try{window.parent.postMessage({__musel:'ws-diag',event:ev,host:oh,code:code||0},'*');}catch(e3){}};
+      ws.addEventListener('error',function(){diag('error',0);});
+      ws.addEventListener('close',function(e){if(e.code!==1000&&e.code!==1001)diag('close',e.code);});
+    }catch(e){}
+    return ws;};
   NW.prototype=OW.prototype;
   NW.CONNECTING=OW.CONNECTING;NW.OPEN=OW.OPEN;NW.CLOSING=OW.CLOSING;NW.CLOSED=OW.CLOSED;
   window.WebSocket=NW;}
