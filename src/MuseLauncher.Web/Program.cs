@@ -1644,12 +1644,20 @@ static async Task PumpWebSocket(System.Net.WebSockets.WebSocket a,
                    && from.State == System.Net.WebSockets.WebSocketState.Open)
             {
                 var r = await from.ReceiveAsync(new ArraySegment<byte>(buf), linked.Token);
-                if (r.MessageType == System.Net.WebSockets.WebSocketMessageType.Close) break;
+                if (r.MessageType == System.Net.WebSockets.WebSocketMessageType.Close)
+                {
+                    DiagLog.Add($"ws-close-frame dir={(ReferenceEquals(from, a) ? "browser->upstream" : "upstream->browser")} status={r.CloseStatus} desc={r.CloseStatusDescription}");
+                    break;
+                }
                 await to.SendAsync(new ArraySegment<byte>(buf, 0, r.Count),
                     r.MessageType, r.EndOfMessage, linked.Token);
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            if (!linked.IsCancellationRequested)
+                DiagLog.Add($"ws-pump-error dir={(ReferenceEquals(from, a) ? "browser->upstream" : "upstream->browser")} error={ex.GetType().Name}: {ex.Message}");
+        }
         finally
         {
             // 任一方向结束就收尾另一方向，避免半开连接挂住
