@@ -248,6 +248,7 @@ static string? ValidateProxyAddress(string address)
 
 // ==================== 账号 API ====================
 
+app.MapGet("/api/diag/logs", () => Results.Json(new { logs = DiagLog.Snapshot() }));
 app.MapGet("/api/accounts", () =>
 {
     var notice = state.TakeStoreNotice();
@@ -1618,6 +1619,7 @@ async Task ProxyWebSocketAsync(HttpContext ctx, BrowserSession session,
         app.Logger.LogWarning("proxy-websocket-failed host={Host} path={Path} error={Error} inner={Inner} code={Code}",
             host, targetPath.Split('?')[0], ex.Message,
             ex.InnerException?.Message ?? "", wsStatus);
+        DiagLog.Add($"ws-failed host={host} path={targetPath.Split('?')[0]} error={ex.Message} inner={ex.InnerException?.Message ?? ""} code={wsStatus}");
         ctx.Response.StatusCode = 502;
         return;
     }
@@ -1626,6 +1628,7 @@ async Task ProxyWebSocketAsync(HttpContext ctx, BrowserSession session,
     await PumpWebSocket(serverWs, clientWs, ctx.RequestAborted);
     app.Logger.LogInformation("proxy-websocket-closed host={Host} seconds={Seconds}",
         host, (int)(DateTimeOffset.UtcNow - wsStarted).TotalSeconds);
+    DiagLog.Add($"ws-closed host={host} seconds={(int)(DateTimeOffset.UtcNow - wsStarted).TotalSeconds}");
 }
 
 static async Task PumpWebSocket(System.Net.WebSockets.WebSocket a,
@@ -1924,3 +1927,14 @@ except Exception as e:
     }
 }
 
+
+static class DiagLog
+{
+    private static readonly System.Collections.Concurrent.ConcurrentQueue<string> Q = new();
+    public static void Add(string s)
+    {
+        Q.Enqueue(DateTimeOffset.UtcNow.ToString("HH:mm:ss") + " " + s);
+        while (Q.Count > 100) Q.TryDequeue(out _);
+    }
+    public static string[] Snapshot() => Q.ToArray();
+}
