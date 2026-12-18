@@ -1397,7 +1397,6 @@ function bootAppLock(){
 }
 bootAppLock();
 
-window.addEventListener('message',e=>{if(e.data&&e.data.__musel==='ws-diag'){console.warn('[ws-diag]',e.data);toast('连接诊断: '+e.data.host+' '+e.data.event+(e.data.code?' '+e.data.code:''));}});
 window.addEventListener('message',e=>{if(e.data&&e.data.__musel==='checkpoint')toast('该账号需完成安全验证：请在真实浏览器打开 muse.ai 登录验证后，再回来重登',8000);});
 
 // ---- 全局设置折叠分组（安卓版样式） ----
