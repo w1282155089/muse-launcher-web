@@ -262,10 +262,11 @@ function uiDialog({title='',message='',input=false,value='',okText, cancelText, 
   return new Promise(resolve=>{
     const scrim=document.createElement('div'); scrim.className='scrim'; scrim.style.zIndex='4000';
     const box=document.createElement('div');
-    box.className='modal';
-    box.style.cssText='position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:4001;width:min(440px,92vw);background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:20px;color:var(--text)';
+    // 注意：不能套用 .modal 类，它是全屏遮罩(inset:0)，会把内容框拉伸成整屏高。
+    // 这里尺寸完全由内联样式控制，高度随内容自适应。
+    box.style.cssText='position:fixed;left:50%;top:50%;right:auto;bottom:auto;transform:translate(-50%,-50%);z-index:4001;width:min(360px,90vw);max-width:calc(100vw - 32px);background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:var(--shadow);padding:18px 20px;color:var(--text)';
     const h=document.createElement('div'); h.style.cssText='font-size:16px;font-weight:600;margin-bottom:10px'; h.textContent=title||'';
-    const p=document.createElement('div'); p.style.cssText='color:var(--muted);line-height:1.6;white-space:pre-wrap;margin-bottom:16px'; p.textContent=message||'';
+    const p=document.createElement('div'); p.style.cssText='color:var(--muted);line-height:1.6;white-space:pre-wrap;margin-bottom:18px'; p.textContent=message||'';
     let inp=null;
     if(input){ inp=document.createElement('input'); inp.type='text'; inp.value=value||'';
       inp.style.cssText='width:100%;height:42px;border:1px solid var(--border);border-radius:10px;background:var(--surface2);color:var(--text);padding:0 12px;margin-bottom:16px'; }
@@ -278,7 +279,7 @@ function uiDialog({title='',message='',input=false,value='',okText, cancelText, 
     if(cancelText!==null){ const cancel=mkBtn(cancelText||'取消','background:var(--surface3);color:var(--text)'); cancel.onclick=()=>done(input?null:false); btns.push(cancel); }
     ok.onclick=()=>done(input?(inp?inp.value:''):true);
     btns.push(ok);
-    row.append(...btns); box.append(h,p); if(inp)box.append(inp); box.append(row);
+    row.append(...btns); if(title)box.append(h); box.append(p); if(inp)box.append(inp); box.append(row);
     scrim.onclick=()=>done(input?null:false);
     document.body.append(scrim,box);
     document.addEventListener('keydown',onKey,true);
