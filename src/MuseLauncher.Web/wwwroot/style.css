@@ -486,3 +486,7 @@ input::placeholder{color:var(--muted);opacity:.75}
 .drawer-add-row .add-card{padding:8px 12px}
 .drawer-add-row .add-card small{display:none}
 .drawer-add-row .merge-btn{padding:0 12px}
+/* 账号排序按钮：紧凑，与其他操作按钮同排不挤占账号名 */
+.acc-actions .order-btn{width:22px;height:30px;border-radius:7px;opacity:.7}
+.acc-actions .order-btn svg{width:14px;height:14px}
+.acc-actions .order-btn:hover{opacity:1;background:var(--surface3);color:var(--blue)}

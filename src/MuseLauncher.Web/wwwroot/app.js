@@ -12,6 +12,7 @@ const I18N = {
     fork_tag:'魔改版',
     fork_from:'基于 seekstars306/muse-launcher-windows 改造 · 非官方',
     search_ph:'搜索名称或标签', global_settings:'全局设置', account_config:'账号配置',
+    move_up:'上移', move_down:'下移', move_failed:'排序失败',
     avatar:'头像', avatar_hint:'1-2 个字符或 Emoji，可上传图片', upload_image:'上传图片', remove:'移除',
     name:'名称', proxy:'代理', detect:'探测', test:'测活',
     proxy_hint:'留空则继承全局代理（若也未设置则跟随系统网络），支持 http / https / socks5',
@@ -108,6 +109,7 @@ const I18N = {
     fork_tag:'Modified',
     fork_from:'Forked from seekstars306/muse-launcher-windows · unofficial',
     search_ph:'Search name or tags', global_settings:'Global Settings', account_config:'Account Config',
+    move_up:'Move up', move_down:'Move down', move_failed:'Failed to reorder',
     avatar:'Avatar', avatar_hint:'1-2 chars or Emoji, or upload an image', upload_image:'Upload image', remove:'Remove',
     name:'Name', proxy:'Proxy', detect:'Detect', test:'Test',
     proxy_hint:'Blank = inherit global proxy (or system network if unset). Supports http / https / socks5',
@@ -392,15 +394,19 @@ function renderDrawerList(){
   const q=($('#searchInput').value||'').trim().toLowerCase();
   const filtered=accounts.filter(a=>!q || a.name.toLowerCase().includes(q) || (a.tags||[]).some(t=>t.toLowerCase().includes(q)));
   $('#accountsCount').textContent=t('accounts_count_fmt',accounts.length);
-  filtered.forEach(a=>{
+  filtered.forEach((a)=>{
     const row=document.createElement('div');
-    row.className='acc-row'+(a.id===currentId?' active':'');
+    row.className='acc-row'+(a.id===currentId?' active':'')+' sortable';
+    row.dataset.aid=a.id;
     const av=a.avatarImage?`<div class="acc-avatar" style="background-image:url(data:image/png;base64,${a.avatarImage})"></div>`
       :`<div class="acc-avatar">${(a.avatar||'m').slice(0,2)}</div>`;
     const tags=(a.tags||[]).map(x=>`<span class="tag">${esc(x)}</span>`).join('');
+    const orderBtns=q?'':`<button data-act="moveup" class="order-btn" title="${t('move_up')}" aria-label="${t('move_up')}"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+        <button data-act="movedown" class="order-btn" title="${t('move_down')}" aria-label="${t('move_down')}"><svg viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></svg></button>`;
     row.innerHTML=`${av}<div class="acc-info"><div class="acc-name">${esc(a.name)}${tags}</div>
       <div class="acc-status"><span class="dot${a.logged?' on':''}"></span>${a.logged?t('status_logged'):t('status_not_logged')}</div></div>
       <div class="acc-actions">
+        ${orderBtns}
         <button data-act="config" title="${t('account_config')}"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
         <button data-act="rename" title="${t('rename')}"><svg viewBox="0 0 24 24"><path d="M4 20h4L20 8l-4-4L4 16v4z"/></svg></button>
         <button data-act="delete" title="${t('delete')}"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
@@ -409,12 +415,25 @@ function renderDrawerList(){
       if(act==='config'){ openConfig(a); }
       else if(act==='rename'){ const n=await uiPrompt(t('rename'),a.name); if(n?.trim()) api(`/api/accounts/${a.id}/rename`,jsonOpts({name:n.trim()})).then(()=>loadAll()); }
       else if(act==='delete'){ if(await uiConfirm(t('confirm_delete'))) api(`/api/accounts/${a.id}`,{method:'DELETE'}).then(()=>{frames.get(a.id)?.remove();frames.delete(a.id);loadAll();toast(t('deleted'));}); }
+      else if(act==='moveup'){ await moveAccount(a.id,'up'); }
+      else if(act==='movedown'){ await moveAccount(a.id,'down'); }
       else selectAccount(a.id);
     };
     list.appendChild(row);
   });
 }
 function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+async function moveAccount(id, dir){
+  const idx=accounts.findIndex(a=>a.id===id);
+  if(idx<0) return;
+  const neighbor=dir==='up'?accounts[idx-1]:accounts[idx+1];
+  if(!neighbor) return;
+  const after=dir==='down';
+  const r=await api(`/api/accounts/${id}/move`,jsonOpts({targetId:neighbor.id,after}));
+  if(r && r.ok!==false) await loadAll();
+  else toast((r&&r.msg)||t('move_failed'));
+}
 
 async function addAccount(){
   const a=await api('/api/accounts',{method:'POST'});
