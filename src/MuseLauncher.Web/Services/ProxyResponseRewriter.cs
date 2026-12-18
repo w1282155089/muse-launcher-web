@@ -370,7 +370,10 @@ document.addEventListener('click',function(e){try{
   if(f===a.href)return;
   e.preventDefault();
   var target=a.getAttribute('target');
-  if(target&&target!=='_self')window.open(f,target);
+  /* 主站站内链接（如安全输入卡 /connect/...）即使 target=_blank 也在当前 iframe 内打开，
+     不跳新标签页；只有真正的外部站点才开新窗口。 */
+  var sameSite=hrefUrl&&(hrefUrl.hostname==='muse.ai'||hrefUrl.hostname.endsWith('.muse.ai'));
+  if(target&&target!=='_self'&&!sameSite)window.open(f,target);
   else location.href=f;
 }catch(err){}},true);
 document.addEventListener('submit',function(e){try{
@@ -383,7 +386,11 @@ document.addEventListener('submit',function(e){try{
 }catch(err){}},true);
 var oo=window.open;
 if(typeof oo==='function'){window.open=function(u){try{
-  if(typeof u==='string'&&u){var f=fix(u);if(f!==u)arguments[0]=new URL(f,location.href).href;}
+  if(typeof u==='string'&&u){var f=fix(u);
+    var hu=null;try{hu=new URL(u,location.href);}catch(e2){}
+    if(hu&&(hu.hostname==='muse.ai'||hu.hostname.endsWith('.muse.ai'))){
+      location.href=new URL(f,location.href).href;return window;}
+    if(f!==u)arguments[0]=new URL(f,location.href).href;}
 }catch(e){}return oo.apply(window,arguments);};}
 /* 登录弹窗/内嵌认证框的 postMessage：真实流程里认证页以 https://auth.muse.ai 等来源
    给主站发消息，主站校验 event.origin。代理后两边都是启动器同源，这里把来源翻译回去：
