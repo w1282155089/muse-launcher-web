@@ -253,6 +253,40 @@ const jsonOpts=(body,method='POST')=>({method,headers:{'Content-Type':'applicati
 async function toast(msg){ const el=$('#toast'); el.textContent=msg; el.classList.remove('hidden');
   clearTimeout(toast._t); toast._t=setTimeout(()=>el.classList.add('hidden'),2600); }
 
+// ---------- 应用内对话框 ----------
+// 预览面板/沙箱 iframe 会拦截浏览器原生 confirm/prompt/alert，导致按钮点了没反应。
+// 这里提供应用内实现，返回 Promise，需以 await 调用。
+function uiDialog({title='',message='',input=false,value='',okText, cancelText, danger=false}){
+  return new Promise(resolve=>{
+    const scrim=document.createElement('div'); scrim.className='scrim'; scrim.style.zIndex='4000';
+    const box=document.createElement('div');
+    box.className='modal';
+    box.style.cssText='position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:4001;width:min(440px,92vw);background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);padding:20px;color:var(--text)';
+    const h=document.createElement('div'); h.style.cssText='font-size:16px;font-weight:600;margin-bottom:10px'; h.textContent=title||'';
+    const p=document.createElement('div'); p.style.cssText='color:var(--muted);line-height:1.6;white-space:pre-wrap;margin-bottom:16px'; p.textContent=message||'';
+    let inp=null;
+    if(input){ inp=document.createElement('input'); inp.type='text'; inp.value=value||'';
+      inp.style.cssText='width:100%;height:42px;border:1px solid var(--border);border-radius:10px;background:var(--surface2);color:var(--text);padding:0 12px;margin-bottom:16px'; }
+    const row=document.createElement('div'); row.style.cssText='display:flex;justify-content:flex-end;gap:10px';
+    const mkBtn=(txt,style)=>{const b=document.createElement('button');b.textContent=txt;b.style.cssText='padding:10px 18px;border-radius:10px;font-weight:600;'+style;return b;};
+    const ok=mkBtn(okText||'确定','background:'+(danger?'var(--danger)':'var(--blue)')+';color:#fff');
+    const done=(val)=>{ scrim.remove(); box.remove(); document.removeEventListener('keydown',onKey); resolve(val); };
+    const onKey=(e)=>{ if(e.key==='Escape'){e.stopPropagation();done(input?null:false);} else if(e.key==='Enter'){e.stopPropagation();done(input?(inp?inp.value:''):true);} };
+    const btns=[];
+    if(cancelText!==null){ const cancel=mkBtn(cancelText||'取消','background:var(--surface3);color:var(--text)'); cancel.onclick=()=>done(input?null:false); btns.push(cancel); }
+    ok.onclick=()=>done(input?(inp?inp.value:''):true);
+    btns.push(ok);
+    row.append(...btns); box.append(h,p); if(inp)box.append(inp); box.append(row);
+    scrim.onclick=()=>done(input?null:false);
+    document.body.append(scrim,box);
+    document.addEventListener('keydown',onKey,true);
+    if(inp){ inp.focus(); inp.select(); } else ok.focus();
+  });
+}
+const uiConfirm=(message,title='')=>uiDialog({title,message});
+const uiPrompt=(message,value='')=>uiDialog({message,input:true,value});
+const uiAlert=(message,title='')=>uiDialog({title,message,cancelText:null});
+
 // ---------- load ----------
 async function loadAll(){
   const a = await api('/api/accounts');
@@ -371,10 +405,10 @@ function renderDrawerList(){
         <button data-act="rename" title="${t('rename')}"><svg viewBox="0 0 24 24"><path d="M4 20h4L20 8l-4-4L4 16v4z"/></svg></button>
         <button data-act="delete" title="${t('delete')}"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
       </div>`;
-    row.onclick=(e)=>{ const act=e.target.closest('[data-act]')?.dataset.act;
+    row.onclick=async(e)=>{ const act=e.target.closest('[data-act]')?.dataset.act;
       if(act==='config'){ openConfig(a); }
-      else if(act==='rename'){ const n=prompt(t('rename'),a.name); if(n?.trim()) api(`/api/accounts/${a.id}/rename`,jsonOpts({name:n.trim()})).then(()=>loadAll()); }
-      else if(act==='delete'){ if(confirm(t('confirm_delete'))) api(`/api/accounts/${a.id}`,{method:'DELETE'}).then(()=>{frames.get(a.id)?.remove();frames.delete(a.id);loadAll();toast(t('deleted'));}); }
+      else if(act==='rename'){ const n=await uiPrompt(t('rename'),a.name); if(n?.trim()) api(`/api/accounts/${a.id}/rename`,jsonOpts({name:n.trim()})).then(()=>loadAll()); }
+      else if(act==='delete'){ if(await uiConfirm(t('confirm_delete'))) api(`/api/accounts/${a.id}`,{method:'DELETE'}).then(()=>{frames.get(a.id)?.remove();frames.delete(a.id);loadAll();toast(t('deleted'));}); }
       else selectAccount(a.id);
     };
     list.appendChild(row);
@@ -523,7 +557,7 @@ function updateGproxySummary(nodes,enabled){
 }
 async function nodeAction(n,act,card){
   if(act==='use'){ await api(`/api/proxy-nodes/${n.id}/use`,{method:'POST'}); await loadGproxyNodes(); toast(t('saved')); }
-  else if(act==='del'){ if(!confirm(t('confirm_delete')))return; await api(`/api/proxy-nodes/${n.id}`,{method:'DELETE'}); await loadGproxyNodes(); }
+  else if(act==='del'){ if(!await uiConfirm(t('confirm_delete')))return; await api(`/api/proxy-nodes/${n.id}`,{method:'DELETE'}); await loadGproxyNodes(); }
   else if(act==='test'){
     const btn=card.querySelector('[data-a="test"]'); btn.textContent='…';
     const r=await api(`/api/proxy-nodes/${n.id}/test`,{method:'POST'});
@@ -531,15 +565,15 @@ async function nodeAction(n,act,card){
     await loadGproxyNodes();
   }
   else if(act==='edit'){
-    const addr=prompt(t('proxy'),n.address); if(addr===null)return;
-    const remark=prompt(t('remark_ph'),n.remark||'')||'';
+    const addr=await uiPrompt(t('proxy'),n.address); if(addr===null)return;
+    const remark=(await uiPrompt(t('remark_ph'),n.remark||''))||'';
     const r=await api(`/api/proxy-nodes/${n.id}/edit`,jsonOpts({address:addr.trim(),remark}));
     toast(r.ok?t('saved'):(r.msg||t('proxy_fail'))); await loadGproxyNodes();
   }
 }
 async function addGproxyNode(){
-  const addr=prompt(t('gproxy_add'),'socks5://host:1080'); if(!addr?.trim())return;
-  const remark=prompt(t('remark_ph'),'')||'';
+  const addr=await uiPrompt(t('gproxy_add'),'socks5://host:1080'); if(!addr?.trim())return;
+  const remark=(await uiPrompt(t('remark_ph'),''))||'';
   const r=await api('/api/proxy-nodes',jsonOpts({address:addr.trim(),remark}));
   toast(r.ok?t('saved'):(r.msg||t('proxy_fail'))); await loadGproxyNodes();
 }
@@ -783,7 +817,7 @@ async function subAction(s,act,btn){
     const cardBtn=box?.closest('.sub-card')?.querySelector('[data-a="testall"]')||btn;
     await runAllSubNodeTests(s.id,cardBtn);
   } else if(act==='del'){
-    if(!confirm(t('confirm_delete')))return;
+    if(!await uiConfirm(t('confirm_delete')))return;
     await api(`/api/subscriptions/${s.id}`,{method:'DELETE'});
     subCache.delete(s.id); subExpanded.delete(s.id);
     await loadSubscriptions();
@@ -824,11 +858,11 @@ async function renderMacros(){
       </div>`;
     card.querySelector('[data-a="copy"]').onclick=()=>{copyText(m.content);toast(t('copied'));};
     card.querySelector('[data-a="edit"]').onclick=async()=>{
-      const ti=prompt(t('macro_title_ph'),m.title); if(ti===null)return;
-      const co=prompt(t('macro_content_ph'),m.content)??m.content;
+      const ti=await uiPrompt(t('macro_title_ph'),m.title); if(ti===null)return;
+      const co=(await uiPrompt(t('macro_content_ph'),m.content))??m.content;
       await api(`/api/macros/${m.id}/edit`,jsonOpts({title:ti,content:co})); await renderMacros();
     };
-    card.querySelector('[data-a="del"]').onclick=async()=>{ if(confirm(t('confirm_delete'))){await api(`/api/macros/${m.id}`,{method:'DELETE'});await renderMacros();} };
+    card.querySelector('[data-a="del"]').onclick=async()=>{ if(await uiConfirm(t('confirm_delete'))){await api(`/api/macros/${m.id}`,{method:'DELETE'});await renderMacros();} };
     list.appendChild(card);
   });
 }
@@ -890,7 +924,7 @@ async function webdavPush(){
   state.webdav=await api('/api/webdav'); renderWebdavStatus();
 }
 async function webdavPull(){
-  if(!confirm(t('webdav_pull_confirm')))return;
+  if(!await uiConfirm(t('webdav_pull_confirm')))return;
   showWebdavResult({ok:true,msg:'…'});
   const r=await api('/api/webdav/pull',{method:'POST'});
   showWebdavResult(r);
@@ -1077,7 +1111,7 @@ function closeUpdateModal(){ $('#updateModal').classList.add('hidden'); }
 async function applyUpdate(){
   if(updateBusy) return;
   if(!updateInfo || !updateInfo.updateAvailable){ toast(t('update_up_to_date')); return; }
-  if(!confirm(t('update_confirm'))) return;
+  if(!await uiConfirm(t('update_confirm'))) return;
   updateBusy=true;
   const apply=$('#updateApply'), checkBtn=$('#updateCheck'), res=$('#updateResult'), logEl=$('#updateLog');
   apply.disabled=true; checkBtn.disabled=true; apply.textContent=t('update_applying');
@@ -1216,7 +1250,7 @@ $('#mergeBack').onclick=closeMergeModal;
 $('#mergeDone').onclick=saveMerge;
 $('#cfgRemoveImage').onclick=()=>{ $('#cfgRemoveImage').dataset.removed='1'; $('#cfgRemoveImage').classList.add('hidden'); $('#configAvatarPreview').style.backgroundImage=''; $('#configAvatarPreview').textContent=($('#cfgAvatar').value||'m').slice(0,2); };
 $('#cfgAvatarFile').onchange=async(e)=>{const f=e.target.files[0];if(!f)return;const b64=await fileToBase64(f);$('#configAvatarPreview').style.backgroundImage=`url(data:image/png;base64,${b64})`;$('#cfgRemoveImage').dataset.removed='0';$('#cfgRemoveImage').classList.remove('hidden');};
-$('#cfgDelete').onclick=async()=>{if(!confirm(t('confirm_delete')))return;await api(`/api/accounts/${editingId}`,{method:'DELETE'});frames.get(editingId)?.remove();frames.delete(editingId);closeConfig();loadAll();toast(t('deleted'));};
+$('#cfgDelete').onclick=async()=>{if(!await uiConfirm(t('confirm_delete')))return;await api(`/api/accounts/${editingId}`,{method:'DELETE'});frames.get(editingId)?.remove();frames.delete(editingId);closeConfig();loadAll();toast(t('deleted'));};
 $('#globalSettingsBtn').onclick=openSettings;
 $('#settingsBack').onclick=closeSettings;
 $('#settingsClose').onclick=closeSettings;
@@ -1312,9 +1346,9 @@ xToggle('quotaRemind','quotaRemind','已开启','已关闭');
 const xOn=(id,fn)=>{const el=document.getElementById('x_'+id);if(el)el.onclick=fn;};
 xOn('fontScale',()=>{const cur=xprefs().fontScale||100;const next=cur>=150?80:cur+10;xset('fontScale',next);document.getElementById('x_fontScale').textContent=next+'%';applyXPrefs();});
 document.getElementById('x_fontScale').textContent=(xprefs().fontScale||100)+'%';
-xOn('findInPage',()=>{const q=prompt('查找文字');if(!q)return;const f=document.querySelector('iframe.frame:not(.hidden)')||document.querySelector('iframe.frame');try{f.contentWindow.find(q)}catch{toast('当前页面不支持查找')}});
-xOn('deepLinkAcct',()=>{const name=prompt('深链默认账号名称（留空每次选择）',xprefs().deepLinkAcct||'');if(name!==null){xset('deepLinkAcct',name);toast('已保存');}});
-xOn('dndRange',()=>{const r=prompt('勿扰时段',xprefs().dndRange||'22:00-8:00');if(r){xset('dndRange',r);document.getElementById('x_dndRange').textContent=r;}});
+xOn('findInPage',async()=>{const q=await uiPrompt('查找文字');if(!q)return;const f=document.querySelector('iframe.frame:not(.hidden)')||document.querySelector('iframe.frame');try{f.contentWindow.find(q)}catch{toast('当前页面不支持查找')}});
+xOn('deepLinkAcct',async()=>{const name=await uiPrompt('深链默认账号名称（留空每次选择）',xprefs().deepLinkAcct||'');if(name!==null){xset('deepLinkAcct',name);toast('已保存');}});
+xOn('dndRange',async()=>{const r=await uiPrompt('勿扰时段',xprefs().dndRange||'22:00-8:00');if(r){xset('dndRange',r);document.getElementById('x_dndRange').textContent=r;}});
 document.getElementById('x_dndRange').textContent=xprefs().dndRange||'22:00-8:00';
 xOn('perAcctNotify',()=>toast('分账号通知：跟随各账号通知开关'));
 function xDownload(name,text,type='text/plain'){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();}
@@ -1327,15 +1361,21 @@ function xChatText(){const f=document.querySelector('iframe.frame:not(.hidden)')
 xOn('exportChat',()=>{const t=xChatText();if(!t){toast('当前页面无可导出内容');return;}xDownload('muse-chat.md','# 对话导出\n\n'+t,'text/markdown');});
 xOn('handoffPack',()=>{const t=xChatText();if(!t){toast('当前页面无可打包内容');return;}xDownload('muse-handoff.md','# 跨 AI 交接包\n\n请接手以下对话继续：\n\n'+t.slice(-8000),'text/markdown');});
 xOn('diagReport',async()=>{const s=await api('/api/settings').catch(()=>({}));xDownload('muse-diagnostic.json',JSON.stringify({version:document.getElementById('updateSummary')?.textContent||'',accounts:accounts.length,settings:s,ua:navigator.userAgent,time:new Date().toISOString()},null,2),'application/json');});
-xOn('firstGuide',()=>alert('使用说明：左侧栏切换账号；点菜单打开账号列表；全局设置里管理代理、备份与隐私；每个账号登录态独立隔离。'));
+xOn('firstGuide',()=>uiAlert('使用说明：左侧栏切换账号；点菜单打开账号列表；全局设置里管理代理、备份与隐私；每个账号登录态独立隔离。'));
 window.addEventListener('error',e=>{const log=JSON.parse(localStorage.getItem('muse.crashLog')||'[]');log.push(new Date().toISOString()+' '+e.message);localStorage.setItem('muse.crashLog',JSON.stringify(log.slice(-50)));});
-xOn('crashLog',()=>alert((JSON.parse(localStorage.getItem('muse.crashLog')||'[]').join('\n'))||'暂无崩溃日志'));
+xOn('crashLog',()=>uiAlert((JSON.parse(localStorage.getItem('muse.crashLog')||'[]').join('\n'))||'暂无崩溃日志'));
 xOn('clearCrashLog',()=>{localStorage.removeItem('muse.crashLog');toast('崩溃日志已清空');});
 xOn('clearTitleIndex',()=>{Object.keys(localStorage).filter(k=>k.includes('title')||k.includes('index')).forEach(k=>localStorage.removeItem(k));toast('标题索引已清空');});
-xOn('appLock',()=>{const cur=xprefs().appPin;if(cur){if(prompt('输入 PIN 关闭应用锁')===cur){xset('appPin','');toast('应用锁已关闭');}else toast('PIN 不对');}else{const pin=prompt('设置应用锁 PIN（至少4位）');if(pin&&pin.length>=4){xset('appPin',pin);toast('应用锁已开启，下次打开需输入');}}});
+xOn('appLock',async()=>{const cur=xprefs().appPin;if(cur){if((await uiPrompt('输入 PIN 关闭应用锁'))===cur){xset('appPin','');toast('应用锁已关闭');}else toast('PIN 不对');}else{const pin=await uiPrompt('设置应用锁 PIN（至少4位）');if(pin&&pin.length>=4){xset('appPin',pin);toast('应用锁已开启，下次打开需输入');}}});
 document.addEventListener('visibilitychange',()=>{if(xprefs().antiCapture)document.body.style.filter=document.hidden?'blur(18px)':'';});
-if(xprefs().appPin){const pin=prompt('应用锁：输入 PIN');if(pin!==xprefs().appPin){document.body.innerHTML='<div style="padding:40px;text-align:center">已锁定，刷新重试</div>';throw new Error('locked');}}
-applyXPrefs();
+function bootAppLock(){
+  if(!xprefs().appPin){ applyXPrefs(); return; }
+  uiPrompt('应用锁：输入 PIN').then(pin=>{
+    if(pin!==xprefs().appPin){ document.body.innerHTML='<div style="padding:40px;text-align:center">已锁定，刷新重试</div>'; return; }
+    applyXPrefs();
+  });
+}
+bootAppLock();
 
 window.addEventListener('message',e=>{if(e.data&&e.data.__musel==='ws-diag'){console.warn('[ws-diag]',e.data);toast('连接诊断: '+e.data.host+' '+e.data.event+(e.data.code?' '+e.data.code:''));}});
 window.addEventListener('message',e=>{if(e.data&&e.data.__musel==='checkpoint')toast('该账号需完成安全验证：请在真实浏览器打开 muse.ai 登录验证后，再回来重登',8000);});
