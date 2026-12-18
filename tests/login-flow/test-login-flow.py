@@ -130,5 +130,18 @@ check("chunk cache hit", b1 == b2 and "chunk" in b1, f"{b1} vs {b2}")
 s, h, b = req("GET", P + "/rel-redirect")
 check("rel-redirect rewritten", h.get("Location") == P + "/home", h.get("Location", ""))
 
+# 16. checkpoint 脱敏诊断上报（第 1 期）：入诊断日志且不带 query/token
+s, h, b = req("POST", "/api/diag/checkpoint", {"Content-Type": "application/json"},
+              json.dumps({"diag": {"via": "xhr", "status": 403,
+                                   "request": "muse.ai/api/auth/check?token=SECRET",
+                                   "account": str(aid), "hasUrl": False,
+                                   "fields": ["checkpointRequired", "detail"],
+                                   "urls": []},
+                          "toast": True}).encode())
+check("checkpoint diag accepted", s == 200, f"{s} {b[:100]}")
+s, h, b = req("GET", "/api/diag/logs")
+check("checkpoint diag in logs sanitized", "checkpoint" in b and "via=xhr" in b
+      and "checkpointRequired" in b and "SECRET" not in b and "token=" not in b, b[:300])
+
 print("\n" + ("ALL PASS" if not fails else f"FAILURES: {fails}"))
 sys.exit(1 if fails else 0)

@@ -245,6 +245,50 @@ function fixWs(u){
   }catch(e){}
   return u;
 }
+/* checkpoint 诊断（第 1 期）：新账号首登触发邮箱验证码时，上游只回 403 +
+   checkpointRequired、未必给验证页地址。fetch 与 XHR 都要检测，并把脱敏诊断
+   发给父页面记入 /api/diag/logs：只记请求 host/path、状态码、响应 JSON 字段名、
+   URL 类字段的 host/path（长段疑似令牌打码），绝不记 query/token/验证码/字段值。 */
+function redactPath(path){return String(path||'/').split('/').map(function(seg){
+  return seg.length>=16?':redacted':seg;}).join('/');}
+function safeHostPath(u){try{
+  var url=new URL(String(u),location.href),path=url.pathname;
+  if(path.indexOf(P+'/@/')===0){var rest=path.slice(P.length+3),slash=rest.indexOf('/');
+    return slash<0?rest+'/':rest.slice(0,slash)+redactPath(rest.slice(slash));}
+  if(path===P||path.indexOf(P+'/')===0)
+    return CH+redactPath(path.slice(P.length)||'/');
+  if(url.origin!==location.origin)return url.hostname+redactPath(path);
+  return CH+redactPath(path);
+}catch(e){return CH+'/';}}
+var lastCheckpointKey='',lastCheckpointAt=0;
+function reportCheckpoint(via,reqUrl,status,text){try{
+  if(!text||text.indexOf('checkpointRequired')<0)return;
+  if(window.parent===window)return;
+  var fields=[],urls=[];
+  try{var obj=JSON.parse(text);
+    (function walk(v,prefix,depth){
+      if(depth>4||fields.length>=50||!v||typeof v!=='object')return;
+      Object.keys(v).forEach(function(k){
+        if(fields.length>=50)return;
+        var p=prefix?prefix+'.'+k:k;fields.push(p);
+        var val=v[k];
+        if(typeof val==='string'&&urls.length<20
+          &&/(checkpoint|redirect|next|continue|return|url|href|location)/i.test(k)
+          &&(/^[a-z][a-z0-9+.-]*:\/\//i.test(val)||val.charAt(0)==='/'))
+          urls.push(p+'='+safeHostPath(val));
+        else walk(val,p,depth+1);
+      });
+    })(obj,'',0);
+  }catch(e){fields=['<non-json>'];}
+  var diag={via:via,status:status||0,request:safeHostPath(reqUrl),
+    account:(P.match(/\/muse\/(\d+)/)||[])[1]||'',
+    fields:fields,urls:urls,hasUrl:urls.length>0};
+  var key=via+'|'+diag.request+'|'+fields.join(',');
+  var now=Date.now();
+  if(key===lastCheckpointKey&&now-lastCheckpointAt<5000)return;
+  lastCheckpointKey=key;lastCheckpointAt=now;
+  window.parent.postMessage({__musel:'checkpoint',diag:diag},'*');
+}catch(e){}}
 var of=window.fetch;
 if(typeof of==='function'){window.fetch=function(input,init){try{
   if(typeof input==='string')input=fix(input);
@@ -253,15 +297,27 @@ if(typeof of==='function'){window.fetch=function(input,init){try{
   else if(typeof Request!=='undefined'&&input instanceof Request){
     var rf=fix(input.url);
     if(rf!==input.url)input=new Request(new URL(rf,location.href).href,input);}
-}catch(e){}var pr=of.call(this,input,init);
-  pr.then(function(r){try{if(r.status===403){r.clone().text().then(function(tx){
-    if(tx.indexOf('checkpointRequired')>=0&&window.parent!==window)
-      window.parent.postMessage({__musel:'checkpoint'},'*');
+}catch(e){}var reqUrl=typeof input==='string'?input:(input&&input.url?input.url:String(input||''));
+  var pr=of.call(this,input,init);
+  pr.then(function(r){try{if(r&&r.status===403){r.clone().text().then(function(tx){
+    reportCheckpoint('fetch',reqUrl,r.status,tx);
   }).catch(function(){});}}catch(e){}});
   return pr;};}
 if(window.XMLHttpRequest){var xo=XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open=function(){try{
-    if(arguments.length>1)arguments[1]=fix(String(arguments[1]));}catch(e){}
+    if(arguments.length>1){arguments[1]=fix(String(arguments[1]));
+      this.__muselUrl=String(arguments[1]);}
+    if(typeof this.addEventListener==='function'&&!this.__muselCheckpointHook){
+      this.__muselCheckpointHook=true;var xhr=this;
+      xhr.addEventListener('loadend',function(){try{
+        if(xhr.status!==403)return;
+        var tx='';
+        if(!xhr.responseType||xhr.responseType==='text')tx=xhr.responseText||'';
+        else if(xhr.responseType==='json'&&xhr.response)
+          tx=typeof xhr.response==='string'?xhr.response:JSON.stringify(xhr.response);
+        reportCheckpoint('xhr',xhr.__muselUrl||'',xhr.status,tx);
+      }catch(e){}});
+    }}catch(e){}
     return xo.apply(this,arguments);};}
 if(navigator.sendBeacon){var sb=navigator.sendBeacon.bind(navigator);
   navigator.sendBeacon=function(u,d){try{u=fix(typeof u==='string'?u:(u&&u.href?u.href:u));}catch(e){}

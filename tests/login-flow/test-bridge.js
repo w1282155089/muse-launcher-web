@@ -10,7 +10,7 @@ async function main() {
   const html = await (await fetch(base + '/muse/1/', { headers: { Cookie: cookie } })).text();
   const m = html.match(/<script data-muse-web-bridge>([\s\S]*?)<\/script>/);
   if (!m) { console.log('FAIL bridge not found'); process.exit(1); }
-  const calls = { fetch: [], ws: [], open: [], xhr: [], history: [] };
+  const calls = { fetch: [], ws: [], open: [], xhr: [], history: [], parent: [] };
   const listeners = {};
   const sandbox = {
     console, URL, Request, MessageEvent: class { constructor(type, init) { this.type = type; Object.assign(this, init); } },
@@ -21,8 +21,20 @@ async function main() {
                pushState: function (s, t, u) { calls.history.push('push:' + u); },
                replaceState: function (s, t, u) { calls.history.push('replace:' + u);
                  sandbox.location = new URL(u, sandbox.location.href); } },
-    fetch: function (input) { calls.fetch.push(typeof input === 'string' ? input : input.url); return Promise.resolve(); },
-    XMLHttpRequest: class { open(method, url) { calls.xhr.push(url); } },
+    fetch: function (input) { const u = typeof input === 'string' ? input : input.url; calls.fetch.push(u);
+      if (u.includes('checkpoint-fetch')) return Promise.resolve({ status: 403,
+        clone: () => ({ text: async () => JSON.stringify({ checkpointRequired: true,
+          checkpoint_url: 'https://auth.muse.ai/verify/SECRETTOKEN123456789?token=abc',
+          error: { code: 'checkpoint' } }) }) });
+      return Promise.resolve(); },
+    XMLHttpRequest: class {
+      constructor() { this._listeners = {}; this.status = 0; this.responseText = ''; this.responseType = ''; }
+      open(method, url) { calls.xhr.push(url); this._url = url; }
+      addEventListener(t, fn) { this._listeners[t] = fn; }
+      send() { this.status = 403;
+        this.responseText = JSON.stringify({ checkpointRequired: true, detail: 'no url here' });
+        if (this._listeners.loadend) this._listeners.loadend(); }
+    },
     EventSource: class { constructor(url) { calls.fetch.push('es:' + url); } },
     WebSocket: class { constructor(url) { calls.ws.push(url); } },
     Worker: class { constructor(url) { calls.fetch.push('worker:' + url); } },
@@ -32,6 +44,8 @@ async function main() {
   };
   sandbox.window = sandbox;
   sandbox.self = sandbox;
+  sandbox.parent = { location: { pathname: '/' },
+    postMessage: (msg) => { calls.parent.push(msg); } };
   vm.createContext(sandbox);
   vm.runInContext(m[1], sandbox);
 
@@ -81,6 +95,24 @@ async function main() {
   listeners.click({ button: 0, defaultPrevented: false, preventDefault: () => { prevented2 = true; },
     target: { closest: () => ({ href: 'http://127.0.0.1:16662/chat/123', hasAttribute: () => false, getAttribute: () => null }) } });
   check('in-app anchor left to Next', !prevented2, '');
+
+  // checkpoint 诊断（第 1 期）：fetch 带验证 URL、XHR 无 URL，都要上报且脱敏
+  await sandbox.fetch('/api/auth/checkpoint-fetch?code=999999');
+  await new Promise(r => setTimeout(r, 10));
+  const cpFetch = calls.parent.find(m => m.__musel === 'checkpoint' && m.diag && m.diag.via === 'fetch');
+  check('checkpoint fetch reported', !!cpFetch, JSON.stringify(calls.parent));
+  check('checkpoint fetch diag fields', !!cpFetch && cpFetch.diag.fields.includes('checkpoint_url')
+    && cpFetch.diag.fields.includes('error.code'), JSON.stringify(cpFetch));
+  check('checkpoint fetch diag url host/path redacted', !!cpFetch && cpFetch.diag.hasUrl
+    && cpFetch.diag.urls.some(u => u.includes('auth.muse.ai/verify/:redacted'))
+    && !JSON.stringify(cpFetch).includes('SECRETTOKEN') && !JSON.stringify(cpFetch).includes('token=abc')
+    && !JSON.stringify(cpFetch).includes('999999'), JSON.stringify(cpFetch));
+  const xhr2 = new sandbox.XMLHttpRequest(); xhr2.open('POST', '/api/auth/check'); xhr2.send();
+  const cpXhr = calls.parent.find(m => m.__musel === 'checkpoint' && m.diag && m.diag.via === 'xhr');
+  check('checkpoint xhr reported', !!cpXhr, JSON.stringify(calls.parent));
+  check('checkpoint xhr diag no url', !!cpXhr && cpXhr.diag.hasUrl === false
+    && cpXhr.diag.request.endsWith('/api/auth/check') && cpXhr.diag.status === 403
+    && cpXhr.diag.fields.includes('checkpointRequired'), JSON.stringify(cpXhr));
 
   console.log(fails ? `FAILURES ${fails}` : 'ALL PASS');
   process.exit(fails ? 1 : 0);

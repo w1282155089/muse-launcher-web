@@ -1397,7 +1397,13 @@ function bootAppLock(){
 }
 bootAppLock();
 
-window.addEventListener('message',e=>{if(e.data&&e.data.__musel==='checkpoint')toast('该账号需完成安全验证：请在真实浏览器打开 muse.ai 登录验证后，再回来重登',8000);});
+window.addEventListener('message',e=>{
+  if(!e.data||e.data.__musel!=='checkpoint')return;
+  toast('该账号需完成安全验证：请在真实浏览器打开 muse.ai 登录验证后，再回来重登',8000);
+  // 脱敏诊断上报（桥里只提取字段名与 URL host/path，服务端再二次脱敏）；
+  // toast=true 记录提示已弹出，便于事后区分「响应带 URL 没接住」与「根本没 URL」
+  api('/api/diag/checkpoint',jsonOpts({diag:e.data.diag||{},toast:true})).catch(()=>{});
+});
 
 // ---- 全局设置折叠分组（安卓版样式） ----
 (function(){

@@ -249,6 +249,52 @@ static string? ValidateProxyAddress(string address)
 // ==================== 账号 API ====================
 
 app.MapGet("/api/diag/logs", () => Results.Json(new { logs = DiagLog.Snapshot() }));
+
+// checkpoint 脱敏诊断上报（第 1 期）：桥只提取字段名与 URL host/path，
+// 这里再二次脱敏（白名单字符、限长限量），日志里绝不出现 query/token/验证码。
+app.MapPost("/api/diag/checkpoint", async (HttpContext ctx) =>
+{
+    JsonElement body;
+    try { body = await ctx.Request.ReadFromJsonAsync<JsonElement>(); }
+    catch { return Results.Json(Ok(false, "bad json"), statusCode: 400); }
+    var diag = body.TryGetProperty("diag", out var d) && d.ValueKind == JsonValueKind.Object
+        ? d : default;
+    static string Clean(string? s, int max)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        // 先截断 query/fragment：?token=... 绝不能拼进日志
+        s = s.Split('?', '#')[0];
+        var kept = new string(s.Where(c => char.IsAsciiLetterOrDigit(c)
+            || c is '.' or '_' or '-' or '/' or '@' or ':' or '=' or '<' or '>' or '[' or ']').ToArray());
+        return kept.Length > max ? kept[..max] : kept;
+    }
+    string Str(string name, int max) =>
+        diag.ValueKind == JsonValueKind.Object
+        && diag.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+            ? Clean(v.GetString(), max) : "";
+    string[] StrList(string name)
+    {
+        if (diag.ValueKind != JsonValueKind.Object
+            || !diag.TryGetProperty(name, out var v) || v.ValueKind != JsonValueKind.Array)
+            return [];
+        return v.EnumerateArray().Take(50)
+            .Select(e => Clean(e.ValueKind == JsonValueKind.String ? e.GetString() : "", 200))
+            .Where(s => s.Length > 0).ToArray();
+    }
+    var via = Str("via", 8) is "xhr" ? "xhr" : "fetch";
+    var status = diag.ValueKind == JsonValueKind.Object
+        && diag.TryGetProperty("status", out var st) && st.TryGetInt32(out var sv)
+            ? Math.Clamp(sv, 0, 999) : 0;
+    var hasUrl = diag.ValueKind == JsonValueKind.Object
+        && diag.TryGetProperty("hasUrl", out var hu) && hu.ValueKind == JsonValueKind.True;
+    var toast = body.TryGetProperty("toast", out var tb) && tb.ValueKind == JsonValueKind.True;
+    DiagLog.Add($"checkpoint account={Str("account", 16)} via={via} status={status} "
+        + $"request={Str("request", 200)} hasUrl={(hasUrl ? "true" : "false")} "
+        + $"toast={(toast ? "true" : "false")} "
+        + $"fields=[{string.Join(",", StrList("fields"))}] "
+        + $"urls=[{string.Join(",", StrList("urls"))}]");
+    return Results.Json(Ok(true));
+});
 app.MapGet("/api/accounts", () =>
 {
     var notice = state.TakeStoreNotice();
